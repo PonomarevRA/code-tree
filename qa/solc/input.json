@@ -1,0 +1,20 @@
+{
+  "language": "Solidity",
+  "sources": {
+    "Base.sol": {
+      "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ncontract Base {\n    mapping(address => uint) internal credit;\n    bool public paused;\n    event Paid(address who, uint amount);\n    modifier live() { require(!paused); _; }\n    function choose(uint x) internal pure returns (uint) { return x; }\n    function choose(address x) internal pure returns (uint) { return uint160(x); }\n}\n"
+    },
+    "Vault.sol": {
+      "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\nimport \"./Base.sol\";\ncontract Vault is Base {\n    constructor() { paused = false; }\n    function pay(address who, uint amount) external live {\n        /* \ud83c\udf0f */ credit[who] += choose(amount);\n        emit Paid(who, credit[who]);\n    }\n    function clear(address who) external { delete credit[who]; }\n    function set(bool paused) external pure returns (bool) { return paused; }\n}\n"
+    }
+  },
+  "settings": {
+    "outputSelection": {
+      "*": {
+        "": [
+          "ast"
+        ]
+      }
+    }
+  }
+}

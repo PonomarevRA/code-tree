@@ -1,0 +1,410 @@
+// File-local preprocessing for semantic scans. No compiler, filesystem or process access.
+#include "preprocess.hpp"
+#include "preprocess_expr.hpp"
+#include <algorithm>
+
+namespace ct::pp {
+struct Point { Id line,column; };
+
+// One logical line may contain multiple physical lines. Keep their starting
+// offsets so a continued directive still points to the original operand.
+class Line {
+    struct Part { View raw,newline; size_t start; Id line; };
+    std::vector<Part> parts;
+    size_t row=0,scanned=0;
+    Id column=1;
+public:
+    String text;
+
+    // Remove escaped newlines before looking for comments or directive tokens.
+    void read(View& input,Id& line) {
+        parts.clear();
+        text.clear();
+        row=scanned=0;
+        column=1;
+        append(input,line);
+    }
+
+    // Collect one continuation group. A directive can need another group
+    // when a block comment spans physical lines without a backslash.
+    void append(View& input,Id& line) {
+        while (!input.empty()) {
+            if (parts.size()>=4096) invalid();
+            size_t end=input.find_first_of("\r\n");
+            if (end==View::npos) end=input.size();
+            View raw=input.substr(0,end);
+            input.remove_prefix(end);
+            auto newline=input.substr(0,input.starts_with("\r\n") ? 2 : 1);
+            input.remove_prefix(newline.size());
+            bool continued=!newline.empty() && raw.ends_with('\\');
+            if (continued) raw.remove_suffix(1);
+            parts.push_back({raw,newline,text.size(),line++});
+            text+=raw;
+            if (!continued) break;
+        }
+    }
+
+    // Advance monotonically through original UTF-8. Offsets are byte-based,
+    // output locations are one-based UTF-16 code units.
+    Point point(size_t offset) {
+        while (row+1<parts.size() && parts[row+1].start<=offset) {
+            scanned=parts[++row].start;
+            column=1;
+        }
+        auto& part=parts[row];
+        if (offset<scanned || offset>=part.start+part.raw.size()) invalid();
+        while (scanned<offset) {
+            unsigned char c=part.raw[scanned-part.start];
+            ++scanned;
+            if ((c&192)!=128) column+=1+(c>=240);
+        }
+        return {part.line,column};
+    }
+
+    // A split identifier is represented by its first fragment and a spelling
+    // override. Mask the remaining fragments without shifting subsequent sites.
+    String join(size_t begin,size_t end) {
+        if (parts.size()==1) return {};
+        auto next=std::upper_bound(parts.begin(),parts.end(),begin,
+            [](size_t index,const Part& part){return index<part.start;});
+        if (next==parts.end() || next->start>=end) return {};
+        if (end-begin>1024) invalid();
+        auto name=text.substr(begin,end-begin);
+        std::fill(text.begin()+next->start,text.begin()+end,' ');
+        return name;
+    }
+
+    // Preserve the physical newline sequence. Replace comments with one space
+    // per UTF-16 unit, rather than per UTF-8 byte, to keep adjacent columns stable.
+    void write(String& output,bool keep) const {
+        for (const auto& part:parts) {
+            if (keep) {
+                for (size_t i=0;i<part.raw.size();++i) {
+                    char c=text[part.start+i];
+                    unsigned char original=part.raw[i];
+                    if (c!=' ' || original<128) output+=c;
+                    else if ((original&192)!=128) output.append(1+(original>=240),' ');
+                }
+            }
+            output+=part.newline;
+        }
+    }
+};
+
+// Accept function aliases only when every argument is forwarded, in order,
+// with no other operators. The lexer can then retain the original call tokens.
+static String forwarding(View parameters,View replacement) {
+    auto target=identifier(replacement);
+    replacement=trim(replacement);
+    if (target.empty() || !replacement.starts_with('(') || !replacement.ends_with(')')) return {};
+    replacement=trim(replacement.substr(1,replacement.size()-2));
+    parameters=trim(parameters);
+    while (!parameters.empty()) {
+        if (parameters=="...") return replacement=="__VA_ARGS__" ? String(target) : String{};
+        auto arg=identifier(parameters);
+        unsigned depth=0;
+        while (replacement.starts_with('(')) {
+            replacement=trim(replacement.substr(1));
+            ++depth;
+        }
+        if (arg.empty() || identifier(replacement)!=arg) return {};
+        while (depth) {
+            replacement=trim(replacement);
+            if (!replacement.starts_with(')')) return {};
+            replacement.remove_prefix(1);
+            --depth;
+        }
+        parameters=trim(parameters);
+        replacement=trim(replacement);
+        if (parameters.empty()) break;
+        if (!parameters.starts_with(',') || !replacement.starts_with(',')) return {};
+        parameters=trim(parameters.substr(1));
+        replacement=trim(replacement.substr(1));
+    }
+    return replacement.empty() ? String(target) : String{};
+}
+
+struct Branch { bool parent,chosen,active,has_else; };
+
+class Preprocessor {
+    Macros macros;
+    std::vector<Branch> branches;
+    std::vector<Include> includes;
+    std::vector<Alias>& aliases;
+    Alias pending{};
+    Line line;
+    bool block=false;
+    String raw_end;
+    size_t budget=32*1024*1024;
+
+    bool enabled() const { return branches.empty() || branches.back().active; }
+
+    // Define names through a shared path for source directives and build flags.
+    void define(View name,View value,bool function=false,View parameters={}) {
+        if (name.empty() || macros.size()>=65536 || value.size()>1024*1024) invalid();
+        value=trim(value);
+        charge(budget,name.size()+value.size()+64);
+        Macro definition{String(value),{},function};
+        if (function) {
+            definition.alias=forwarding(parameters,value);
+            // A local feature probe may supply a literal fallback for every
+            // argument. Recognize this shape without emulating a compiler.
+            auto param=identifier(parameters);
+            definition.unary_constant=!param.empty() && trim(parameters).empty() &&
+                !value.empty() && std::all_of(value.begin(),value.end(),digit);
+        } else {
+            auto other=identifier(value);
+            if (value.empty()) definition.alias=other;
+        }
+        macros.insert_or_assign(String(name),std::move(definition));
+    }
+
+    // Parentheses adjacent to the macro name distinguish a function-like define.
+    void definition(View input) {
+        auto name=identifier(input);
+        if (!input.starts_with('(')) { define(name,input); return; }
+        auto end=input.find(')');
+        if (end==View::npos) invalid();
+        define(name,input.substr(end+1),true,input.substr(1,end-1));
+    }
+
+    // Directives requiring a single name reject trailing expressions.
+    static View single(View input) {
+        auto name=identifier(input);
+        if (name.empty() || !trim(input).empty()) invalid();
+        return name;
+    }
+
+    // Retain paths, never load headers. A macro-generated header points at the
+    // original macro use. Literal paths point at the first character after < or ".
+    void include(View input) {
+        auto offset=size_t(input.data()-line.text.data());
+        bool literal=input.starts_with('<') || input.starts_with('"');
+        for (unsigned depth=0;!input.starts_with('<') && !input.starts_with('"');++depth) {
+            if (depth>=48 || input.empty()) invalid();
+            auto name=identifier(input);
+            if (name.empty()) invalid();
+            input=trim(input);
+            if (input.starts_with('(')) {
+                arguments(input);
+                if (!trim(input).empty()) invalid();
+                return; // The path depends on a macro body outside this file.
+            }
+            if (!input.empty()) invalid();
+            auto found=macros.find(name);
+            if (found==macros.end() || found->second.function) return;
+            input=found->second.body;
+            charge(budget,input.size()+8);
+        }
+        bool system=input.starts_with('<');
+        char close=system ? '>' : '"';
+        auto end=input.find(close,1);
+        if (end==View::npos || end<2 || end>4097 || !trim(input.substr(end+1)).empty()) invalid();
+        auto p=line.point(offset+literal);
+        charge(budget,end+64);
+        includes.push_back({String(input.substr(1,end-1)),p.line,p.column,system});
+    }
+
+    // An unavailable function-like macro in an evaluated condition leaves the
+    // whole remaining group undecidable. Suppress its else as well as its body.
+    void choose(Branch& b,View kind,View input) {
+        b.active=false;
+        if (!b.parent || b.chosen) return;
+        if (kind=="if" || kind=="elif") {
+            auto value=Condition(macros,budget).test(input);
+            b.active=value==Choice::on;
+            b.chosen=value!=Choice::off;
+        } else {
+            b.active=kind=="else" || macros.contains(single(input))==(kind=="ifdef" || kind=="elifdef");
+            b.chosen=b.active;
+        }
+    }
+
+    // In inactive parent scopes only balance controls. A selected arm suppresses
+    // all later elif tests, including unsupported code on unreachable branches.
+    void directive(View input) {
+        auto kind=identifier(input);
+        input=trim(input);
+        if (kind=="if" || kind=="ifdef" || kind=="ifndef") {
+            if (branches.size()>=256) invalid();
+            Branch branch{enabled(),false,false,false};
+            choose(branch,kind,input);
+            branches.push_back(branch);
+        } else if (kind=="else" || kind=="elif" || kind=="elifdef" || kind=="elifndef") {
+            if (branches.empty() || branches.back().has_else) invalid();
+            auto& b=branches.back();
+            b.has_else=kind=="else";
+            if (b.has_else && !input.empty()) invalid();
+            choose(b,kind,input);
+        } else if (kind=="endif") {
+            if (branches.empty() || !input.empty()) invalid();
+            branches.pop_back();
+        } else if (enabled()) {
+            if (kind=="define") definition(input);
+            else if (kind=="undef") macros.erase(String(single(input)));
+            else if (kind=="include") include(input);
+            else if (kind=="error") invalid();
+        }
+    }
+
+    // Keep replacement names separate from the source. The scanner substitutes
+    // the token view at this location, so longer names never shift later sites.
+    void alias(View name,size_t offset) {
+        auto joined=line.join(offset,offset+name.size());
+        if (joined.empty() && macros.empty()) return;
+        if (!joined.empty()) name=joined;
+        View target=name;
+        bool function=false;
+        for (unsigned depth=0;;++depth) {
+            auto it=macros.find(target);
+            if (it==macros.end()) break;
+            auto& m=it->second;
+            if (depth>=48 || m.alias.empty() || m.alias==target) {
+                target=name;
+                function=false;
+                break;
+            }
+            charge(budget,target.size()+8);
+            target=m.alias;
+            function|=m.function;
+        }
+        if (target==name && joined.empty()) return;
+        auto p=line.point(offset);
+        charge(budget,target.size()+64);
+        Alias changed{p.line,p.column,String(target)};
+        if (function) pending=std::move(changed);
+        else aliases.push_back(std::move(changed));
+    }
+
+    // Hide block comments even across a conditional boundary. Keep byte offsets
+    // unchanged until Line::write renders the active text.
+    size_t comment(size_t start) {
+        auto end=line.text.find("*/",start+(block ? 0 : 2));
+        block=end==String::npos;
+        end=block ? line.text.size() : end+2;
+        std::fill(line.text.begin()+start,line.text.begin()+end,' ');
+        return end;
+    }
+
+    // Recognize ordinary strings, character constants and multiline C++ raw
+    // strings. Comment markers, aliases and directives inside them are opaque.
+    size_t quote(size_t start,bool raw) {
+        View text=line.text;
+        if (raw) {
+            auto open=text.find('(',start+1);
+            if (open==View::npos || open-start>17) invalid();
+            raw_end=")"+String(text.substr(start+1,open-start-1))+'"';
+            return open+1;
+        }
+        char mark=text[start];
+        size_t i=start+1;
+        while (i<text.size()) {
+            char c=text[i++];
+            if (c==mark) return i;
+            if (c=='\\' && i<text.size()) ++i;
+        }
+        if (enabled()) invalid();
+        return text.size();
+    }
+
+    // Locate the first preprocessing token before dispatching '#'. A pending
+    // function alias binds only if the next significant token opens a call.
+    bool inspect(View& input,Id& number) {
+        View text=line.text;
+        bool first=raw_end.empty();
+        size_t hash=View::npos;
+        for (size_t i=0;i<text.size();) {
+            if (!raw_end.empty()) {
+                auto end=text.find(raw_end,i);
+                if (end==View::npos) break;
+                i=end+raw_end.size();
+                raw_end.clear();
+                continue;
+            }
+            if (block || text.substr(i).starts_with("/*")) {
+                i=comment(i);
+                // Only the directive reader needs the entire replacement list.
+                // Refresh the view after any growth of the underlying string.
+                while (block && hash!=View::npos && !input.empty()) {
+                    line.append(input,number);
+                    text=line.text;
+                    i=comment(i);
+                }
+                continue;
+            }
+            if (space(text[i])) { ++i; continue; }
+            if (text.substr(i).starts_with("//")) {
+                std::fill(line.text.begin()+i,line.text.end(),' ');
+                break;
+            }
+            if (!pending.name.empty()) {
+                if (text[i]=='(') aliases.push_back(std::move(pending));
+                pending={};
+            }
+            if (first && text[i]=='#') hash=i;
+            first=false;
+            if (text[i]=='"' || text[i]=='\'') {
+                i=quote(i,false);
+                continue;
+            }
+            if (digit(text[i])) {
+                while (i<text.size() && (part(text[i]) || text[i]=='\'')) ++i;
+                continue;
+            }
+            if (!letter(text[i])) { ++i; continue; }
+            size_t begin=i++;
+            while (i<text.size() && part(text[i])) ++i;
+            auto name=text.substr(begin,i-begin);
+            if (i<text.size() && text[i]=='"' &&
+                (name=="R" || name=="u8R" || name=="uR" || name=="UR" || name=="LR")) {
+                i=quote(i,true);
+            } else if (hash==View::npos && enabled()) alias(name,begin);
+        }
+        if (hash==View::npos) return enabled();
+        // A raw literal spanning directive lines would require a second
+        // logical-line buffer. Never expose its remainder as ordinary code.
+        if (!raw_end.empty()) invalid();
+        directive(text.substr(hash+1));
+        return false;
+    }
+public:
+    explicit Preprocessor(std::vector<Alias>& changed):aliases(changed) {}
+
+    // Command-line definitions default to 1. Bare source #define has an empty
+    // replacement list and is still visible to #ifdef.
+    void option(View input) {
+        auto name=identifier(input);
+        if (input.empty()) define(name,"1");
+        else if (input.front()=='=') define(name,input.substr(1));
+        else invalid();
+    }
+
+    // Replace only the temporary, single-file buffer after the pass succeeds.
+    std::vector<Include> run(File& file) {
+        View input=file.text;
+        String output;
+        output.reserve(input.size());
+        Id number=1;
+        while (!input.empty()) {
+            line.read(input,number);
+            bool keep=inspect(input,number);
+            line.write(output,keep);
+        }
+        if (!branches.empty() || block || !raw_end.empty()) invalid();
+        file.text=std::move(output);
+        return std::move(includes);
+    }
+};
+}
+
+namespace ct {
+// Do not publish partial aliases or a partial transformed file on a rejected scan.
+std::vector<Include> preprocess(File& file,const std::vector<std::string>& defines,std::vector<Alias>& aliases) {
+    std::vector<Alias> changed;
+    pp::Preprocessor scanner(changed);
+    for (const auto& define:defines) scanner.option(define);
+    auto includes=scanner.run(file);
+    aliases=std::move(changed);
+    return includes;
+}
+}

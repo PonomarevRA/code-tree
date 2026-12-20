@@ -1,0 +1,4 @@
+CODE_TREE_1 {
+    global: ct_*;
+    local: *;
+};

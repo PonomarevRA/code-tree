@@ -1,0 +1,73 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "b816ad048b138b78",
+    "nodes": 4,
+    "edges": 1,
+    "unresolved": 0,
+    "providers": {
+      "native-cpp": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "scan.cpp:1:8",
+      "file": "scan.cpp",
+      "line": 1,
+      "column": 8,
+      "name": "Scanner",
+      "kind": "struct",
+      "signature": "Scanner",
+      "provider": "native-cpp"
+    },
+    {
+      "id": "scan.cpp:2:9",
+      "file": "scan.cpp",
+      "line": 2,
+      "column": 9,
+      "name": "read",
+      "kind": "method",
+      "signature": "Scanner.read(0)",
+      "provider": "native-cpp"
+    },
+    {
+      "id": "scan.cpp:5:5",
+      "file": "scan.cpp",
+      "line": 5,
+      "column": 5,
+      "name": "run",
+      "kind": "function",
+      "signature": "run(0)",
+      "provider": "native-cpp"
+    },
+    {
+      "id": "scan.cpp:1:9",
+      "file": "scan.cpp",
+      "line": 1,
+      "column": 9,
+      "name": "scan.cpp",
+      "kind": "module",
+      "signature": "scan.cpp",
+      "provider": "native-cpp"
+    }
+  ],
+  "links": [
+    {
+      "source": "scan.cpp:5:5",
+      "target": "scan.cpp:2:9",
+      "relation": "calls",
+      "evidence": "native-cpp",
+      "line": 6,
+      "column": 22,
+      "name": "read",
+      "reason": "lexical-candidate"
+    }
+  ]
+}

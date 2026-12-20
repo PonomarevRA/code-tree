@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv*/
+.pytest_cache/
+.DS_Store
+*.egg-info/
+out/
+.env
+.env.*
+*.cta
+*.ctg
+*.cti
+symbols.cts
+*.ctb
+*.ctp
+docs.ndjson

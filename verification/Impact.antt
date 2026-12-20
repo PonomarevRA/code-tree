@@ -1,0 +1,41 @@
+-- Code Tree impact certificates. Only native naturals are required.
+from Prim.Native.Nat use Ordering, compare, suc, zero, ℕ
+
+-- A distance claim is distinct from absence, even at depth zero.
+data Distance : Type 0 where
+  absent : Distance
+  found : ℕ → Distance
+
+data Bit : Type 0 where
+  yes no : Bit
+
+data Holds : Bit → Type 0 where
+  ok : Holds yes
+
+-- Every independently selected change must occur at distance zero.
+abbrev root : Distance → Bit
+root absent = no
+root (found zero) = yes
+root (found (suc n)) = no
+
+-- For an edge caller → dependency, a reached dependency requires a
+-- reached caller at most one step farther away. Check non-tree edges too.
+abbrev bounded : Ordering → Bit
+bounded Ordering.gt = no
+bounded Ordering.eq = yes
+bounded Ordering.lt = yes
+
+abbrev closed : Distance → Distance → Bit
+closed _ absent = yes
+closed absent (found n) = no
+closed (found m) (found n) = bounded (compare m (suc n))
+
+-- Both the result row and the separate test list must agree with discovery.
+abbrev classified : Bit → Bit → Bit → Bit
+classified yes yes yes = yes
+classified no no no = yes
+classified _ _ _ = no
+
+-- Compare independently counted records, including repeated call sites.
+data Same : ℕ → ℕ → Type 0 where
+  equal : {n : ℕ} → Same n n

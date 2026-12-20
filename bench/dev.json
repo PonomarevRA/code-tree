@@ -1,0 +1,16 @@
+[
+ {"id":"cs-basic","files":{"S.cs":"class S {\n void Leaf() {}\n void Run() { Leaf(); Leaf(); }\n}"},"expected":[["S.cs",3,"S.cs",2]]},
+ {"id":"cs-overload","issue":4584,"files":{"S.cs":"class S {\n void Put(int x) {}\n void Put(string x) {}\n void Number()=>Put(1);\n void Text()=>Put(\"a\");\n}"},"expected":[["S.cs",4,"S.cs",2],["S.cs",5,"S.cs",3]]},
+ {"id":"cs-reverse","issue":4584,"files":{"S.cs":"class S {\n void Put(string x) {}\n void Put(int x) {}\n void Number()=>Put(1);\n void Text()=>Put(\"a\");\n}"},"expected":[["S.cs",4,"S.cs",3],["S.cs",5,"S.cs",2]]},
+ {"id":"cs-extension","issue":4828,"files":{"Lib.cs":"static class Ext {\n public static int Scale(this int n)=>n*2;\n}","S.cs":"class C {\n int Apply(int n)=>n.Scale();\n}"},"expected":[["S.cs",2,"Lib.cs",2]]},
+ {"id":"cs-interface","issue":5193,"files":{"S.cs":"interface I {\n void Render();\n}\nclass C : I {\n void I.Render() {}\n public void Render() {}\n public void A()=>Render();\n public void B(I x)=>x.Render();\n}"},"expected":[["S.cs",7,"S.cs",6],["S.cs",8,"S.cs",2]]},
+ {"id":"cs-inactive","issue":5002,"files":{"S.cs":"class C {\n void On() {}\n void Off() {}\n void Run() {\n#if FAST\n On();\n#else\n Off();\n#endif\n }\n}"},"expected":[["S.cs",4,"S.cs",3]]},
+ {"id":"cs-optional","files":{"S.cs":"class S {\n void Save(int n=2) {}\n void Go()=>Save();\n}"},"expected":[["S.cs",3,"S.cs",2]]},
+ {"id":"cs-ambiguous","files":{"S.cs":"class C {\n void Set(string x) {}\n void Set(int[] x) {}\n void Go()=>Set(null);\n}"},"expected":[]},
+ {"id":"py-alias","issue":5214,"files":{"lib.py":"def clean(): pass\n","s.py":"from lib import clean as trim\nclass C:\n def go(self): trim()\n"},"expected":[["s.py",3,"lib.py",1]]},
+ {"id":"py-local","issue":5421,"files":{"lib.py":"def run(): pass\n","s.py":"def run(): pass\ndef one():\n from lib import run\n run()\ndef two(): run()\n"},"expected":[["s.py",2,"lib.py",1],["s.py",5,"s.py",1]]},
+ {"id":"py-shadow","issue":5418,"files":{"s.py":"def action(): pass\ndef caller(action): action()\n"},"expected":[]},
+ {"id":"py-distinct","issue":4994,"files":{"s.py":"def _run(): pass\ndef run(): _run()\n"},"expected":[["s.py",2,"s.py",1]]},
+ {"id":"py-builtin","issue":4989,"files":{"other.py":"class list: pass\n","s.py":"def run(): return list()\n"},"expected":[]},
+ {"id":"py-relative","files":{"pkg/__init__.py":"","pkg/a.py":"def value(): return 4\n","pkg/b.py":"from .a import value\ndef go(): return value()\n"},"expected":[["pkg/b.py",2,"pkg/a.py",1]]}
+]

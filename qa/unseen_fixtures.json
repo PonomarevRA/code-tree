@@ -1,0 +1,1175 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "language": "Zig",
+      "suffix": ".zig",
+      "examples": [
+        {
+          "source": [
+            "fn twice(n: i32) i32 {",
+            "    return n * 2;",
+            "}",
+            "fn net(price: i32, fee: i32) i32 {",
+            "    // twice(99) is not billed",
+            "    return twice(price) - fee;",
+            "}",
+            "pub fn bill(price: i32) i32 {",
+            "    return net(twice(price), 3);",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "twice"
+            ],
+            [
+              4,
+              "net"
+            ],
+            [
+              8,
+              "bill"
+            ]
+          ],
+          "calls": [
+            [
+              "net",
+              6,
+              12,
+              "twice"
+            ],
+            [
+              "bill",
+              9,
+              12,
+              "net"
+            ],
+            [
+              "bill",
+              9,
+              16,
+              "twice"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "fn step(n: u16) u16 {",
+            "    return if (n == 0) 0 else step(n - 1) + 1;",
+            "}",
+            "pub fn total(n: u16) u16 {",
+            "    _ = \"step(404)\";",
+            "    return step(n) + step(0);",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "step"
+            ],
+            [
+              4,
+              "total"
+            ]
+          ],
+          "calls": [
+            [
+              "step",
+              2,
+              31,
+              "step"
+            ],
+            [
+              "total",
+              6,
+              12,
+              "step"
+            ],
+            [
+              "total",
+              6,
+              22,
+              "step"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "D",
+      "suffix": ".d",
+      "examples": [
+        {
+          "source": [
+            "private int offset(int x) { return x + 5; }",
+            "int reduce(int x) {",
+            "    /+ offset(-1); +/",
+            "    return offset(x) / 2;",
+            "}",
+            "int invoice(int x) {",
+            "    return reduce(offset(x));",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "offset"
+            ],
+            [
+              2,
+              "reduce"
+            ],
+            [
+              6,
+              "invoice"
+            ]
+          ],
+          "calls": [
+            [
+              "reduce",
+              4,
+              12,
+              "offset"
+            ],
+            [
+              "invoice",
+              7,
+              12,
+              "reduce"
+            ],
+            [
+              "invoice",
+              7,
+              19,
+              "offset"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "int sum(int n) pure {",
+            "    if (n <= 0) return 0;",
+            "    return n + sum(n - 1);",
+            "}",
+            "int merge(int a, int b) {",
+            "    auto label = \"sum(99)\";",
+            "    return sum(a) + sum(b);",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "sum"
+            ],
+            [
+              5,
+              "merge"
+            ]
+          ],
+          "calls": [
+            [
+              "sum",
+              3,
+              16,
+              "sum"
+            ],
+            [
+              "merge",
+              7,
+              12,
+              "sum"
+            ],
+            [
+              "merge",
+              7,
+              21,
+              "sum"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Haxe",
+      "suffix": ".hx",
+      "examples": [
+        {
+          "source": [
+            "class Ticket {",
+            "    static function inc(n:Int):Int {",
+            "        return n + 1;",
+            "    }",
+            "    static function total(n:Int):Int {",
+            "        // inc(12);",
+            "        return inc(inc(n));",
+            "    }",
+            "    public static function gross(n:Int):Int {",
+            "        return total(n) + inc(3);",
+            "    }",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "inc"
+            ],
+            [
+              5,
+              "total"
+            ],
+            [
+              9,
+              "gross"
+            ]
+          ],
+          "calls": [
+            [
+              "total",
+              7,
+              16,
+              "inc"
+            ],
+            [
+              "total",
+              7,
+              20,
+              "inc"
+            ],
+            [
+              "gross",
+              10,
+              16,
+              "total"
+            ],
+            [
+              "gross",
+              10,
+              27,
+              "inc"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "class Counts {",
+            "    static inline function square(n:Int):Int return n * n;",
+            "    static function both(a:Int,b:Int):Int {",
+            "        var memo = \"square(-1)\";",
+            "        return square(a) + square(b);",
+            "    }",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "square"
+            ],
+            [
+              3,
+              "both"
+            ]
+          ],
+          "calls": [
+            [
+              "both",
+              5,
+              16,
+              "square"
+            ],
+            [
+              "both",
+              5,
+              28,
+              "square"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Odin",
+      "suffix": ".odin",
+      "examples": [
+        {
+          "source": [
+            "package price",
+            "discount :: proc(n: int) -> int {",
+            "    return n - 2",
+            "}",
+            "quote :: proc(n: int) -> int {",
+            "    // discount(0)",
+            "    return discount(n) * 2",
+            "}",
+            "batch :: proc(n: int) -> int {",
+            "    return quote(n) + discount(n)",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "discount"
+            ],
+            [
+              5,
+              "quote"
+            ],
+            [
+              9,
+              "batch"
+            ]
+          ],
+          "calls": [
+            [
+              "quote",
+              7,
+              12,
+              "discount"
+            ],
+            [
+              "batch",
+              10,
+              12,
+              "quote"
+            ],
+            [
+              "batch",
+              10,
+              23,
+              "discount"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "package tally",
+            "clamp :: proc(n: int) -> int {",
+            "    if n < 0 { return 0 }",
+            "    return n",
+            "}",
+            "twice :: proc(a, b: int) -> int {",
+            "    _ = \"clamp(77)\"",
+            "    return clamp(clamp(a)+b)",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "clamp"
+            ],
+            [
+              6,
+              "twice"
+            ]
+          ],
+          "calls": [
+            [
+              "twice",
+              8,
+              12,
+              "clamp"
+            ],
+            [
+              "twice",
+              8,
+              18,
+              "clamp"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "V",
+      "suffix": ".v",
+      "examples": [
+        {
+          "source": [
+            "module main",
+            "fn triple(n int) int {",
+            "    return n * 3",
+            "}",
+            "fn parts(n int) int {",
+            "    // triple(777)",
+            "    return triple(n) - n",
+            "}",
+            "pub fn weight(n int) int {",
+            "    return parts(triple(n))",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "triple"
+            ],
+            [
+              5,
+              "parts"
+            ],
+            [
+              9,
+              "weight"
+            ]
+          ],
+          "calls": [
+            [
+              "parts",
+              7,
+              12,
+              "triple"
+            ],
+            [
+              "weight",
+              10,
+              12,
+              "parts"
+            ],
+            [
+              "weight",
+              10,
+              18,
+              "triple"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "module main",
+            "fn factor(n int) int {",
+            "    if n < 2 { return 1 }",
+            "    return n * factor(n - 1)",
+            "}",
+            "fn pair(a int, b int) int {",
+            "    _ = 'factor(99)'",
+            "    return factor(a) + factor(b)",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "factor"
+            ],
+            [
+              6,
+              "pair"
+            ]
+          ],
+          "calls": [
+            [
+              "factor",
+              4,
+              16,
+              "factor"
+            ],
+            [
+              "pair",
+              8,
+              12,
+              "factor"
+            ],
+            [
+              "pair",
+              8,
+              24,
+              "factor"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Nim",
+      "suffix": ".nim",
+      "examples": [
+        {
+          "source": [
+            "proc scale(n: int): int =",
+            "  result = n * 2",
+            "proc rank(n: int): int =",
+            "  # scale(0)",
+            "  result = scale(n) + 1",
+            "proc indexOf(n: int): int =",
+            "  result = rank(scale(n))"
+          ],
+          "declarations": [
+            [
+              1,
+              "scale"
+            ],
+            [
+              3,
+              "rank"
+            ],
+            [
+              6,
+              "indexOf"
+            ]
+          ],
+          "calls": [
+            [
+              "rank",
+              5,
+              12,
+              "scale"
+            ],
+            [
+              "indexOf",
+              7,
+              12,
+              "rank"
+            ],
+            [
+              "indexOf",
+              7,
+              17,
+              "scale"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "func bump(x: int): int = x + 1",
+            "proc collect(x: int): int =",
+            "  let memo = \"bump(22)\"",
+            "  discard memo",
+            "  return bump(x) + bump(x)"
+          ],
+          "declarations": [
+            [
+              1,
+              "bump"
+            ],
+            [
+              2,
+              "collect"
+            ]
+          ],
+          "calls": [
+            [
+              "collect",
+              5,
+              10,
+              "bump"
+            ],
+            [
+              "collect",
+              5,
+              20,
+              "bump"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Julia",
+      "suffix": ".jl",
+      "examples": [
+        {
+          "source": [
+            "function inc(x)",
+            "    return x + 1",
+            "end",
+            "function twice(x)",
+            "    # inc(42) should be ignored",
+            "    return inc(inc(x))",
+            "end",
+            "function value(x)",
+            "    return twice(x) + inc(1)",
+            "end"
+          ],
+          "declarations": [
+            [
+              1,
+              "inc"
+            ],
+            [
+              4,
+              "twice"
+            ],
+            [
+              8,
+              "value"
+            ]
+          ],
+          "calls": [
+            [
+              "twice",
+              6,
+              12,
+              "inc"
+            ],
+            [
+              "twice",
+              6,
+              16,
+              "inc"
+            ],
+            [
+              "value",
+              9,
+              12,
+              "twice"
+            ],
+            [
+              "value",
+              9,
+              23,
+              "inc"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "square(x::Int) = x*x",
+            "distance(a,b) = square(a) + square(b)",
+            "function report(x)",
+            "    title = \"distance(7,9)\"",
+            "    return distance(x, 2)",
+            "end"
+          ],
+          "declarations": [
+            [
+              1,
+              "square"
+            ],
+            [
+              2,
+              "distance"
+            ],
+            [
+              3,
+              "report"
+            ]
+          ],
+          "calls": [
+            [
+              "distance",
+              2,
+              17,
+              "square"
+            ],
+            [
+              "distance",
+              2,
+              29,
+              "square"
+            ],
+            [
+              "report",
+              5,
+              12,
+              "distance"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "F#",
+      "suffix": ".fsx",
+      "examples": [
+        {
+          "source": [
+            "let twice n = n * 2",
+            "let bill cost =",
+            "    // twice 20",
+            "    twice cost + 1",
+            "let both a b =",
+            "    bill a + bill b"
+          ],
+          "declarations": [
+            [
+              1,
+              "twice"
+            ],
+            [
+              2,
+              "bill"
+            ],
+            [
+              5,
+              "both"
+            ]
+          ],
+          "calls": [
+            [
+              "bill",
+              4,
+              5,
+              "twice"
+            ],
+            [
+              "both",
+              6,
+              5,
+              "bill"
+            ],
+            [
+              "both",
+              6,
+              14,
+              "bill"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "let rec count n =",
+            "    if n <= 0 then 0",
+            "    else 1 + count (n-1)",
+            "let combine a b =",
+            "    let memo = \"count(19)\"",
+            "    count a + count b"
+          ],
+          "declarations": [
+            [
+              1,
+              "count"
+            ],
+            [
+              4,
+              "combine"
+            ]
+          ],
+          "calls": [
+            [
+              "count",
+              3,
+              14,
+              "count"
+            ],
+            [
+              "combine",
+              6,
+              5,
+              "count"
+            ],
+            [
+              "combine",
+              6,
+              15,
+              "count"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "OCaml",
+      "suffix": ".ml",
+      "examples": [
+        {
+          "source": [
+            "let basis x = x + 3",
+            "let normalize x =",
+            "  (* basis 0 *)",
+            "  basis x / 2",
+            "let net x = normalize (basis x)"
+          ],
+          "declarations": [
+            [
+              1,
+              "basis"
+            ],
+            [
+              2,
+              "normalize"
+            ],
+            [
+              5,
+              "net"
+            ]
+          ],
+          "calls": [
+            [
+              "normalize",
+              4,
+              3,
+              "basis"
+            ],
+            [
+              "net",
+              5,
+              13,
+              "normalize"
+            ],
+            [
+              "net",
+              5,
+              24,
+              "basis"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "let rec fact n =",
+            "  if n < 2 then 1 else n * fact (n-1)",
+            "let split a b =",
+            "  let _memo = \"fact(44)\" in",
+            "  fact a + fact b"
+          ],
+          "declarations": [
+            [
+              1,
+              "fact"
+            ],
+            [
+              3,
+              "split"
+            ]
+          ],
+          "calls": [
+            [
+              "fact",
+              2,
+              28,
+              "fact"
+            ],
+            [
+              "split",
+              5,
+              3,
+              "fact"
+            ],
+            [
+              "split",
+              5,
+              12,
+              "fact"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Haskell",
+      "suffix": ".hs",
+      "examples": [
+        {
+          "source": [
+            "module Ranks where",
+            "start n = n + 1",
+            "score n =",
+            "    -- start 100",
+            "    start n * 2",
+            "run n = score (start n)"
+          ],
+          "declarations": [
+            [
+              2,
+              "start"
+            ],
+            [
+              3,
+              "score"
+            ],
+            [
+              6,
+              "run"
+            ]
+          ],
+          "calls": [
+            [
+              "score",
+              5,
+              5,
+              "start"
+            ],
+            [
+              "run",
+              6,
+              9,
+              "score"
+            ],
+            [
+              "run",
+              6,
+              16,
+              "start"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "module Sums where",
+            "sumTo n",
+            "    | n < 1 = 0",
+            "    | otherwise = n + sumTo (n-1)",
+            "add a b = sumTo a + sumTo b"
+          ],
+          "declarations": [
+            [
+              2,
+              "sumTo"
+            ],
+            [
+              5,
+              "add"
+            ]
+          ],
+          "calls": [
+            [
+              "sumTo",
+              4,
+              23,
+              "sumTo"
+            ],
+            [
+              "add",
+              5,
+              11,
+              "sumTo"
+            ],
+            [
+              "add",
+              5,
+              21,
+              "sumTo"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Clojure",
+      "suffix": ".clj",
+      "examples": [
+        {
+          "source": [
+            "(ns demo.prices)",
+            "(defn base [n] (+ n 3))",
+            "(defn net [n]",
+            "  ; (base 11)",
+            "  (- (base n) 2))",
+            "(defn receipt [n]",
+            "  (+ (net n) (base n)))"
+          ],
+          "declarations": [
+            [
+              2,
+              "base"
+            ],
+            [
+              3,
+              "net"
+            ],
+            [
+              6,
+              "receipt"
+            ]
+          ],
+          "calls": [
+            [
+              "net",
+              5,
+              7,
+              "base"
+            ],
+            [
+              "receipt",
+              7,
+              7,
+              "net"
+            ],
+            [
+              "receipt",
+              7,
+              15,
+              "base"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "(ns demo.counters)",
+            "(defn times [n]",
+            "  (if (zero? n) 0 (+ 1 (times (dec n)))))",
+            "(defn tally [a b]",
+            "  (let [memo \"times(2)\"]",
+            "    (+ (times a) (times b))))"
+          ],
+          "declarations": [
+            [
+              2,
+              "times"
+            ],
+            [
+              4,
+              "tally"
+            ]
+          ],
+          "calls": [
+            [
+              "times",
+              3,
+              25,
+              "times"
+            ],
+            [
+              "tally",
+              6,
+              9,
+              "times"
+            ],
+            [
+              "tally",
+              6,
+              19,
+              "times"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Gleam",
+      "suffix": ".gleam",
+      "examples": [
+        {
+          "source": [
+            "fn offset(n: Int) -> Int {",
+            "  n + 4",
+            "}",
+            "fn by_two(n: Int) -> Int {",
+            "  // offset(404)",
+            "  offset(n) * 2",
+            "}",
+            "pub fn price(n: Int) -> Int {",
+            "  by_two(offset(n))",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "offset"
+            ],
+            [
+              4,
+              "by_two"
+            ],
+            [
+              8,
+              "price"
+            ]
+          ],
+          "calls": [
+            [
+              "by_two",
+              6,
+              3,
+              "offset"
+            ],
+            [
+              "price",
+              9,
+              3,
+              "by_two"
+            ],
+            [
+              "price",
+              9,
+              10,
+              "offset"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "fn inc(n: Int) -> Int { n + 1 }",
+            "pub fn combined(a: Int, b: Int) -> Int {",
+            "  let _memo = \"inc(404)\"",
+            "  inc(a) + inc(b)",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "inc"
+            ],
+            [
+              2,
+              "combined"
+            ]
+          ],
+          "calls": [
+            [
+              "combined",
+              4,
+              3,
+              "inc"
+            ],
+            [
+              "combined",
+              4,
+              12,
+              "inc"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "negative",
+      "suffix": null,
+      "examples": [
+        {
+          "source": [
+            "Release checklist",
+            "Open the editor and press save().",
+            "Try sum(x) and then sum(y).",
+            "The words function sample(x) appear in the manual."
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "[notes]",
+            "title = \"fn sum(x) { return helper(x); }\"",
+            "hint = \"helper(77)\""
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "// function ghost(x) { return x; }",
+            "/* function relay() { ghost(100); } */",
+            "# def visible(): ghost(4)"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "2026-01-17T22:15:11Z INFO call request(user)",
+            "2026-01-17T22:15:12Z ERROR cannot process handle(event)"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "<article>",
+            "  <title>dispatch(message)</title>",
+            "  <description>def consume(topic):</description>",
+            "</article>"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "Name,Description",
+            "Copy,\"copy(source, destination)\"",
+            "Paste,\"paste(text)\""
+          ],
+          "declarations": [],
+          "calls": []
+        }
+      ]
+    }
+  ]
+}

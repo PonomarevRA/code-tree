@@ -1,0 +1,115 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "3bde1ac986db2447",
+    "nodes": 5,
+    "edges": 4,
+    "unresolved": 0,
+    "providers": {
+      "native-csharp": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": [],
+    "structure": true,
+    "structureBlocks": 6
+  },
+  "nodes": [
+    {
+      "id": "Cart.cs:1:14",
+      "file": "Cart.cs",
+      "line": 1,
+      "column": 14,
+      "name": "Cart",
+      "kind": "class",
+      "signature": "Cart",
+      "provider": "native-csharp"
+    },
+    {
+      "id": "Cart.cs:3:16",
+      "file": "Cart.cs",
+      "line": 3,
+      "column": 16,
+      "name": "Total",
+      "kind": "method",
+      "signature": "Cart.Total(int[])",
+      "provider": "native-csharp"
+    },
+    {
+      "id": "Cart.cs:6:9",
+      "file": "Cart.cs",
+      "line": 6,
+      "column": 9,
+      "name": "foreach",
+      "kind": "structure:foreach",
+      "signature": "Cart.Total(int[])/structure:foreach/foreach",
+      "provider": "native-structure"
+    },
+    {
+      "id": "Cart.cs:7:13",
+      "file": "Cart.cs",
+      "line": 7,
+      "column": 13,
+      "name": "if",
+      "kind": "structure:if",
+      "signature": "Cart.Total(int[])/structure:if/if",
+      "provider": "native-structure"
+    },
+    {
+      "id": "Cart.cs:1:15",
+      "file": "Cart.cs",
+      "line": 1,
+      "column": 15,
+      "name": "Cart.cs",
+      "kind": "module",
+      "signature": "Cart.cs",
+      "provider": "native-csharp"
+    }
+  ],
+  "links": [
+    {
+      "source": "Cart.cs:1:14",
+      "target": "Cart.cs:3:16",
+      "relation": "contains",
+      "evidence": "native-csharp",
+      "line": 3,
+      "column": 16,
+      "name": "Total",
+      "reason": "contains"
+    },
+    {
+      "source": "Cart.cs:3:16",
+      "target": "Cart.cs:6:9",
+      "relation": "contains",
+      "evidence": "native-csharp",
+      "line": 6,
+      "column": 9,
+      "name": "foreach",
+      "reason": "contains"
+    },
+    {
+      "source": "Cart.cs:6:9",
+      "target": "Cart.cs:7:13",
+      "relation": "contains",
+      "evidence": "native-structure",
+      "line": 7,
+      "column": 13,
+      "name": "if",
+      "reason": "contains"
+    },
+    {
+      "source": "Cart.cs:1:15",
+      "target": "Cart.cs:1:14",
+      "relation": "contains",
+      "evidence": "native-csharp",
+      "line": 1,
+      "column": 14,
+      "name": "Cart",
+      "reason": "contains"
+    }
+  ]
+}

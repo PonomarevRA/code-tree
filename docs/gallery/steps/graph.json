@@ -1,0 +1,98 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "60ce1c0f9d373e40",
+    "nodes": 5,
+    "edges": 2,
+    "unresolved": 0,
+    "providers": {
+      "user-steps": {
+        "files": 2,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": [],
+    "inference": {
+      "recognized": 0,
+      "abstained": 0,
+      "rejected": 0
+    }
+  },
+  "nodes": [
+    {
+      "id": "jobs.steps:1:6",
+      "file": "jobs.steps",
+      "line": 1,
+      "column": 6,
+      "name": "compile",
+      "kind": "task",
+      "signature": "compile(0)",
+      "provider": "user-steps"
+    },
+    {
+      "id": "jobs.steps:2:6",
+      "file": "jobs.steps",
+      "line": 2,
+      "column": 6,
+      "name": "publish",
+      "kind": "task",
+      "signature": "publish(0)",
+      "provider": "user-steps"
+    },
+    {
+      "id": "jobs.steps:1:7",
+      "file": "jobs.steps",
+      "line": 1,
+      "column": 7,
+      "name": "jobs.steps",
+      "kind": "module",
+      "signature": "jobs.steps",
+      "provider": "user-steps"
+    },
+    {
+      "id": "main.steps:1:6",
+      "file": "main.steps",
+      "line": 1,
+      "column": 6,
+      "name": "build",
+      "kind": "task",
+      "signature": "build(0)",
+      "provider": "user-steps"
+    },
+    {
+      "id": "main.steps:1:7",
+      "file": "main.steps",
+      "line": 1,
+      "column": 7,
+      "name": "main.steps",
+      "kind": "module",
+      "signature": "main.steps",
+      "provider": "user-steps"
+    }
+  ],
+  "links": [
+    {
+      "source": "main.steps:1:6",
+      "target": "jobs.steps:1:6",
+      "relation": "calls",
+      "evidence": "user-steps",
+      "line": 2,
+      "column": 8,
+      "name": "compile",
+      "reason": "lexical-candidate"
+    },
+    {
+      "source": "main.steps:1:6",
+      "target": "jobs.steps:2:6",
+      "relation": "calls",
+      "evidence": "user-steps",
+      "line": 3,
+      "column": 8,
+      "name": "publish",
+      "reason": "lexical-candidate"
+    }
+  ]
+}

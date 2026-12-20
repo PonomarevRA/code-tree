@@ -1,0 +1,73 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "6444e589be16a4a1",
+    "nodes": 4,
+    "edges": 1,
+    "unresolved": 0,
+    "providers": {
+      "native-lua": {
+        "files": 2,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "Numbers.lua:3:18",
+      "file": "Numbers.lua",
+      "line": 3,
+      "column": 18,
+      "name": "double",
+      "kind": "method",
+      "signature": "double()",
+      "provider": "native-lua"
+    },
+    {
+      "id": "Numbers.lua:1:1",
+      "file": "Numbers.lua",
+      "line": 1,
+      "column": 1,
+      "name": "Numbers.lua",
+      "kind": "module",
+      "signature": "Numbers.lua",
+      "provider": "native-lua"
+    },
+    {
+      "id": "Start.luau:3:16",
+      "file": "Start.luau",
+      "line": 3,
+      "column": 16,
+      "name": "total",
+      "kind": "function",
+      "signature": "total()",
+      "provider": "native-lua"
+    },
+    {
+      "id": "Start.luau:1:1",
+      "file": "Start.luau",
+      "line": 1,
+      "column": 1,
+      "name": "Start.luau",
+      "kind": "module",
+      "signature": "Start.luau",
+      "provider": "native-lua"
+    }
+  ],
+  "links": [
+    {
+      "source": "Start.luau:3:16",
+      "target": "Numbers.lua:3:18",
+      "relation": "calls",
+      "evidence": "native-lua",
+      "line": 4,
+      "column": 20,
+      "name": "double",
+      "reason": "lexical-candidate"
+    }
+  ]
+}

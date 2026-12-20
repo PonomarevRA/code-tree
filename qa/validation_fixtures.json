@@ -1,0 +1,987 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "language": "Solidity",
+      "suffix": ".sol",
+      "examples": [
+        {
+          "source": [
+            "contract Fees {",
+            "    function fee(uint amount) internal pure returns (uint) {",
+            "        return amount / 10;",
+            "    }",
+            "    function net(uint amount) internal pure returns (uint) {",
+            "        // fee(7) can appear in a log.",
+            "        return amount - fee(amount);",
+            "    }",
+            "    function quote(uint amount) external pure returns (uint) {",
+            "        return net(net(amount));",
+            "    }",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "fee"
+            ],
+            [
+              5,
+              "net"
+            ],
+            [
+              9,
+              "quote"
+            ]
+          ],
+          "calls": [
+            [
+              "net",
+              7,
+              25,
+              "fee"
+            ],
+            [
+              "quote",
+              10,
+              16,
+              "net"
+            ],
+            [
+              "quote",
+              10,
+              20,
+              "net"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "library Limits {",
+            "    function upper(uint x, uint y) internal pure returns (uint) {",
+            "        return x > y ? x : y;",
+            "    }",
+            "    function cap(",
+            "        uint value,",
+            "        uint threshold",
+            "    ) internal pure returns (uint) {",
+            "        require(value > 0, \"upper(1,2)\");",
+            "        return upper(upper(value, 1), threshold);",
+            "    }",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "upper"
+            ],
+            [
+              5,
+              "cap"
+            ]
+          ],
+          "calls": [
+            [
+              "cap",
+              10,
+              16,
+              "upper"
+            ],
+            [
+              "cap",
+              10,
+              22,
+              "upper"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "GLSL",
+      "suffix": ".glsl",
+      "examples": [
+        {
+          "source": [
+            "#version 450",
+            "float gain(float x) { return x * 0.5; }",
+            "float shift(float x) {",
+            "    /* gain(0.3); */",
+            "    return gain(x) + 0.1;",
+            "}",
+            "vec2 shade(vec2 uv) {",
+            "    return vec2(shift(uv.x), gain(uv.y));",
+            "}"
+          ],
+          "declarations": [
+            [
+              2,
+              "gain"
+            ],
+            [
+              3,
+              "shift"
+            ],
+            [
+              7,
+              "shade"
+            ]
+          ],
+          "calls": [
+            [
+              "shift",
+              5,
+              12,
+              "gain"
+            ],
+            [
+              "shade",
+              8,
+              17,
+              "shift"
+            ],
+            [
+              "shade",
+              8,
+              30,
+              "gain"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "float biased(in float x, in float bias) {",
+            "    return x + bias;",
+            "}",
+            "float filterColor(vec3 rgb)",
+            "{",
+            "    if (rgb.x < 0.0) return 0.0;",
+            "    return biased(biased(rgb.y, 0.1), rgb.z);",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "biased"
+            ],
+            [
+              4,
+              "filterColor"
+            ]
+          ],
+          "calls": [
+            [
+              "filterColor",
+              7,
+              12,
+              "biased"
+            ],
+            [
+              "filterColor",
+              7,
+              19,
+              "biased"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "CoffeeScript",
+      "suffix": ".coffee",
+      "examples": [
+        {
+          "source": [
+            "double = (x) -> x * 2",
+            "charge = (x) ->",
+            "  # double(404)",
+            "  double(x) + 3",
+            "subtotal = (a, b) ->",
+            "  charge(a) + charge(b)"
+          ],
+          "declarations": [
+            [
+              1,
+              "double"
+            ],
+            [
+              2,
+              "charge"
+            ],
+            [
+              5,
+              "subtotal"
+            ]
+          ],
+          "calls": [
+            [
+              "charge",
+              4,
+              3,
+              "double"
+            ],
+            [
+              "subtotal",
+              6,
+              3,
+              "charge"
+            ],
+            [
+              "subtotal",
+              6,
+              15,
+              "charge"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "inc = (n) -> n + 1",
+            "guarded = (n) ->",
+            "  marker = 'inc(0)'",
+            "  if n > 0 then inc n else inc 1"
+          ],
+          "declarations": [
+            [
+              1,
+              "inc"
+            ],
+            [
+              2,
+              "guarded"
+            ]
+          ],
+          "calls": [
+            [
+              "guarded",
+              4,
+              17,
+              "inc"
+            ],
+            [
+              "guarded",
+              4,
+              28,
+              "inc"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Crystal",
+      "suffix": ".cr",
+      "examples": [
+        {
+          "source": [
+            "def square(x : Int32) : Int32",
+            "  x * x",
+            "end",
+            "def norm(a : Int32, b : Int32)",
+            "  # square(0)",
+            "  square(a) + square(b)",
+            "end",
+            "def check(x : Int32)",
+            "  norm(1, square(x))",
+            "end"
+          ],
+          "declarations": [
+            [
+              1,
+              "square"
+            ],
+            [
+              4,
+              "norm"
+            ],
+            [
+              8,
+              "check"
+            ]
+          ],
+          "calls": [
+            [
+              "norm",
+              6,
+              3,
+              "square"
+            ],
+            [
+              "norm",
+              6,
+              15,
+              "square"
+            ],
+            [
+              "check",
+              9,
+              3,
+              "norm"
+            ],
+            [
+              "check",
+              9,
+              11,
+              "square"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "def down(n : Int32) : Int32",
+            "  return 0 if n <= 0",
+            "  1 + down(n - 1)",
+            "end",
+            "def distance(n : Int32)",
+            "  marker = \"down(33)\"",
+            "  down n",
+            "end"
+          ],
+          "declarations": [
+            [
+              1,
+              "down"
+            ],
+            [
+              5,
+              "distance"
+            ]
+          ],
+          "calls": [
+            [
+              "down",
+              3,
+              7,
+              "down"
+            ],
+            [
+              "distance",
+              7,
+              3,
+              "down"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Elm",
+      "suffix": ".elm",
+      "examples": [
+        {
+          "source": [
+            "module Cost exposing (..)",
+            "",
+            "scale x = x * 3",
+            "",
+            "charge x =",
+            "    -- scale 44",
+            "    scale x + 7",
+            "",
+            "total x y =",
+            "    charge x + charge y"
+          ],
+          "declarations": [
+            [
+              3,
+              "scale"
+            ],
+            [
+              5,
+              "charge"
+            ],
+            [
+              9,
+              "total"
+            ]
+          ],
+          "calls": [
+            [
+              "charge",
+              7,
+              5,
+              "scale"
+            ],
+            [
+              "total",
+              10,
+              5,
+              "charge"
+            ],
+            [
+              "total",
+              10,
+              16,
+              "charge"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "module Bump exposing (..)",
+            "",
+            "next : Int -> Int",
+            "next n =",
+            "    n + 1",
+            "",
+            "after n =",
+            "    n |> next |> next"
+          ],
+          "declarations": [
+            [
+              4,
+              "next"
+            ],
+            [
+              7,
+              "after"
+            ]
+          ],
+          "calls": [
+            [
+              "after",
+              8,
+              10,
+              "next"
+            ],
+            [
+              "after",
+              8,
+              18,
+              "next"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Standard ML",
+      "suffix": ".sml",
+      "examples": [
+        {
+          "source": [
+            "fun power x = x * x",
+            "fun length2 (a, b) =",
+            "    (* power 10 *)",
+            "    power a + power b",
+            "fun test x = length2 (x, power x)"
+          ],
+          "declarations": [
+            [
+              1,
+              "power"
+            ],
+            [
+              2,
+              "length2"
+            ],
+            [
+              5,
+              "test"
+            ]
+          ],
+          "calls": [
+            [
+              "length2",
+              4,
+              5,
+              "power"
+            ],
+            [
+              "length2",
+              4,
+              15,
+              "power"
+            ],
+            [
+              "test",
+              5,
+              14,
+              "length2"
+            ],
+            [
+              "test",
+              5,
+              26,
+              "power"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "fun fact n =",
+            "    if n <= 1 then 1 else n * fact (n-1)",
+            "fun both (a, b) =",
+            "    let val label = \"fact(20)\"",
+            "    in fact a + fact b end"
+          ],
+          "declarations": [
+            [
+              1,
+              "fact"
+            ],
+            [
+              3,
+              "both"
+            ]
+          ],
+          "calls": [
+            [
+              "fact",
+              2,
+              31,
+              "fact"
+            ],
+            [
+              "both",
+              5,
+              8,
+              "fact"
+            ],
+            [
+              "both",
+              5,
+              17,
+              "fact"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Tcl",
+      "suffix": ".tcl",
+      "examples": [
+        {
+          "source": [
+            "proc inc {x} {",
+            "    return [expr {$x + 1}]",
+            "}",
+            "proc twice {x} {",
+            "    # [inc 55]",
+            "    return [inc [inc $x]]",
+            "}",
+            "proc combine {a b} {",
+            "    return [expr {[twice $a] + [inc $b]}]",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "inc"
+            ],
+            [
+              4,
+              "twice"
+            ],
+            [
+              8,
+              "combine"
+            ]
+          ],
+          "calls": [
+            [
+              "twice",
+              6,
+              13,
+              "inc"
+            ],
+            [
+              "twice",
+              6,
+              18,
+              "inc"
+            ],
+            [
+              "combine",
+              9,
+              20,
+              "twice"
+            ],
+            [
+              "combine",
+              9,
+              33,
+              "inc"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "proc base {x} { return [expr {$x * 2}] }",
+            "proc score {x} {",
+            "    set title {base(777)}",
+            "    if {$x == 0} { return [base 3] }",
+            "    return [base $x]",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "base"
+            ],
+            [
+              2,
+              "score"
+            ]
+          ],
+          "calls": [
+            [
+              "score",
+              4,
+              28,
+              "base"
+            ],
+            [
+              "score",
+              5,
+              13,
+              "base"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Scheme",
+      "suffix": ".scm",
+      "examples": [
+        {
+          "source": [
+            "(define (delta x) (+ x 3))",
+            "(define (score x)",
+            "  ; (delta 9)",
+            "  (* (delta x) 2))",
+            "(define (finish a b)",
+            "  (+ (score a) (delta b)))"
+          ],
+          "declarations": [
+            [
+              1,
+              "delta"
+            ],
+            [
+              2,
+              "score"
+            ],
+            [
+              5,
+              "finish"
+            ]
+          ],
+          "calls": [
+            [
+              "score",
+              4,
+              7,
+              "delta"
+            ],
+            [
+              "finish",
+              6,
+              7,
+              "score"
+            ],
+            [
+              "finish",
+              6,
+              17,
+              "delta"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "(define (depth n)",
+            "  (if (zero? n) 0 (+ 1 (depth (- n 1)))))",
+            "(define pair",
+            "  (lambda (x y)",
+            "    (let ((note \"depth(7)\"))",
+            "      (+ (depth x) (depth y)))))"
+          ],
+          "declarations": [
+            [
+              1,
+              "depth"
+            ],
+            [
+              3,
+              "pair"
+            ]
+          ],
+          "calls": [
+            [
+              "depth",
+              2,
+              25,
+              "depth"
+            ],
+            [
+              "pair",
+              6,
+              11,
+              "depth"
+            ],
+            [
+              "pair",
+              6,
+              21,
+              "depth"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Fortran",
+      "suffix": ".f90",
+      "examples": [
+        {
+          "source": [
+            "module ranks",
+            "contains",
+            "  integer function lift(n)",
+            "    integer :: n",
+            "    lift = n + 2",
+            "  end function lift",
+            "  integer function scale(n)",
+            "    integer :: n",
+            "    ! lift(88)",
+            "    scale = lift(n) + lift(1)",
+            "  end function scale",
+            "  integer function answer(n)",
+            "    integer :: n",
+            "    answer = scale(lift(n))",
+            "  end function answer",
+            "end module ranks"
+          ],
+          "declarations": [
+            [
+              3,
+              "lift"
+            ],
+            [
+              7,
+              "scale"
+            ],
+            [
+              12,
+              "answer"
+            ]
+          ],
+          "calls": [
+            [
+              "scale",
+              10,
+              13,
+              "lift"
+            ],
+            [
+              "scale",
+              10,
+              23,
+              "lift"
+            ],
+            [
+              "answer",
+              14,
+              14,
+              "scale"
+            ],
+            [
+              "answer",
+              14,
+              20,
+              "lift"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "module fees",
+            "contains",
+            "  subroutine debit(n)",
+            "    integer, intent(inout) :: n",
+            "    n = n - 1",
+            "  end subroutine debit",
+            "  subroutine settle(n)",
+            "    integer, intent(inout) :: n",
+            "    print *, \"debit(101)\"",
+            "    call debit(n)",
+            "    if (n > 0) call debit(n)",
+            "  end subroutine settle",
+            "end module fees"
+          ],
+          "declarations": [
+            [
+              3,
+              "debit"
+            ],
+            [
+              7,
+              "settle"
+            ]
+          ],
+          "calls": [
+            [
+              "settle",
+              10,
+              10,
+              "debit"
+            ],
+            [
+              "settle",
+              11,
+              21,
+              "debit"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Ada",
+      "suffix": ".adb",
+      "examples": [
+        {
+          "source": [
+            "package body Charges is",
+            "   function Base (N : Integer) return Integer is",
+            "   begin",
+            "      return N * 2;",
+            "   end Base;",
+            "   function Quote (N : Integer) return Integer is",
+            "   begin",
+            "      -- Base (0)",
+            "      return Base (N) + Base (1);",
+            "   end Quote;",
+            "end Charges;"
+          ],
+          "declarations": [
+            [
+              2,
+              "Base"
+            ],
+            [
+              6,
+              "Quote"
+            ]
+          ],
+          "calls": [
+            [
+              "Quote",
+              9,
+              14,
+              "Base"
+            ],
+            [
+              "Quote",
+              9,
+              25,
+              "Base"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "package body Counts is",
+            "   function Square (N : Integer) return Integer is (N * N);",
+            "   function Combined (A, B : Integer) return Integer is",
+            "      Label : constant String := \"Square (123)\";",
+            "   begin",
+            "      return Square (A) + Square (B);",
+            "   end Combined;",
+            "end Counts;"
+          ],
+          "declarations": [
+            [
+              2,
+              "Square"
+            ],
+            [
+              3,
+              "Combined"
+            ]
+          ],
+          "calls": [
+            [
+              "Combined",
+              6,
+              14,
+              "Square"
+            ],
+            [
+              "Combined",
+              6,
+              27,
+              "Square"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "negative",
+      "suffix": null,
+      "examples": [
+        {
+          "source": [
+            "{",
+            "  \"signature\": \"function test(value) { return value; }\",",
+            "  \"message\": \"retry(test(9))\"",
+            "}"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "A quick start",
+            "A method process(record) is available.",
+            "When complete, choose finish() from the panel.",
+            "Call setup() only once."
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "# def compute(value): value",
+            "# def service(item): compute(item)",
+            "# compute(999)"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "HOST=office",
+            "PREVIEW=\"function run(n) { return n + 2; }\"",
+            "MESSAGE='run(10)'"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "<code language=\"example\">",
+            "  def render(x):",
+            "    return transform(x)",
+            "</code>"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "12:32:00 [trace] BEGIN render(1)",
+            "12:32:05 [trace] END render(1)",
+            "12:32:21 [warn] handler(request) failed"
+          ],
+          "declarations": [],
+          "calls": []
+        }
+      ]
+    }
+  ]
+}

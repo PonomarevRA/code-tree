@@ -1,0 +1,136 @@
+[
+  {
+    "id": "hold-cs-scaled-value",
+    "files": {
+      "S.cs": "public static class Audit\n{\n    public static string Record(decimal value) => \"number\";\n    public static string Record(string value) => \"text\";\n    public static string Tag(string label) => Record(label);\n    public static string Count(short total) => Record(total);\n}\n"
+    },
+    "expected": [
+      [
+        "S.cs",
+        5,
+        "S.cs",
+        4
+      ],
+      [
+        "S.cs",
+        6,
+        "S.cs",
+        3
+      ]
+    ],
+    "issue": 4584
+  },
+  {
+    "id": "hold-cs-adapter",
+    "files": {
+      "Panel.cs": "using ColorTools;\npublic sealed class Panel\n{\n    public int Render(Palette shades) => shades.Tint(2);\n    public int Tint(int offset) => offset + 7;\n}\n",
+      "Palette.cs": "namespace ColorTools\n{\n    public sealed class Palette { }\n    public static class Mixers\n    {\n        public static int Tint(this Palette shades, int offset) => 4 * offset;\n    }\n}\n"
+    },
+    "expected": [
+      [
+        "Panel.cs",
+        4,
+        "Palette.cs",
+        6
+      ]
+    ],
+    "issue": 4828
+  },
+  {
+    "id": "hold-cs-two-contracts",
+    "files": {
+      "Names.cs": "public interface ITag\n{\n    int Read();\n}\npublic sealed class Ticket : ITag\n{\n    int ITag.Read() => 1;\n    public int Read() => 2;\n    public int Lookup() => this.Read();\n}\n"
+    },
+    "expected": [
+      [
+        "Names.cs",
+        9,
+        "Names.cs",
+        8
+      ]
+    ],
+    "issue": 5193
+  },
+  {
+    "id": "hold-cs-selection",
+    "files": {
+      "Runner.cs": "public class Runner\n{\n    private bool Choose(int? code) => true;\n    private bool Choose(string value) => false;\n    public bool Dispatch() => Choose(null);\n}\n"
+    },
+    "expected": [],
+    "issue": null
+  },
+  {
+    "id": "hold-py-converter",
+    "files": {
+      "codec_blue.py": "def fold(payload):\n    return payload.upper()\n",
+      "codec_red.py": "def fold(payload):\n    return payload.lower()\n",
+      "routes.py": "from codec_blue import fold as normalize\nfrom codec_red import fold as compact\n\nclass Adapter:\n    def pack(self, payload):\n        return compact(payload)\n\n    def unpack(self, payload):\n        return normalize(payload)\n"
+    },
+    "expected": [
+      [
+        "routes.py",
+        5,
+        "codec_red.py",
+        1
+      ],
+      [
+        "routes.py",
+        8,
+        "codec_blue.py",
+        1
+      ]
+    ],
+    "issue": 5214
+  },
+  {
+    "id": "hold-py-zone",
+    "files": {
+      "job.py": "def expand(text):\n    return text * 2\n\ndef invoke(expand, text):\n    return expand(text)\n"
+    },
+    "expected": [],
+    "issue": 5418
+  },
+  {
+    "id": "hold-py-partition",
+    "files": {
+      "catalog.py": "def prepare():\n    return 23\n\ndef _prepare():\n    return 34\n\ndef public_slot():\n    return prepare()\n\ndef internal_slot():\n    return _prepare()\n"
+    },
+    "expected": [
+      [
+        "catalog.py",
+        7,
+        "catalog.py",
+        1
+      ],
+      [
+        "catalog.py",
+        10,
+        "catalog.py",
+        4
+      ]
+    ],
+    "issue": 4994
+  },
+  {
+    "id": "hold-py-locality",
+    "files": {
+      "transform.py": "def parse(value):\n    return value + 1\n",
+      "app.py": "def parse(value):\n    return value - 1\n\ndef external(value):\n    from transform import parse\n    return parse(value)\n\ndef here(value):\n    return parse(value)\n"
+    },
+    "expected": [
+      [
+        "app.py",
+        4,
+        "transform.py",
+        1
+      ],
+      [
+        "app.py",
+        8,
+        "app.py",
+        1
+      ]
+    ],
+    "issue": 5421
+  }
+]

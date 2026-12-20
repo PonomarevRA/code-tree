@@ -1,0 +1,93 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "1f208d32e3507d76",
+    "nodes": 4,
+    "edges": 3,
+    "unresolved": 0,
+    "providers": {
+      "native-java": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "Counter.java:4:9",
+      "file": "Counter.java",
+      "line": 4,
+      "column": 9,
+      "name": "increment",
+      "kind": "method",
+      "signature": "Counter.increment(0)",
+      "provider": "native-java"
+    },
+    {
+      "id": "Counter.java:1:7",
+      "file": "Counter.java",
+      "line": 1,
+      "column": 7,
+      "name": "Counter",
+      "kind": "class",
+      "signature": "Counter",
+      "provider": "native-java"
+    },
+    {
+      "id": "Counter.java:2:17",
+      "file": "Counter.java",
+      "line": 2,
+      "column": 17,
+      "name": "value",
+      "kind": "field",
+      "signature": "Counter.value",
+      "provider": "native-java"
+    },
+    {
+      "id": "Counter.java:1:8",
+      "file": "Counter.java",
+      "line": 1,
+      "column": 8,
+      "name": "Counter.java",
+      "kind": "module",
+      "signature": "Counter.java",
+      "provider": "native-java"
+    }
+  ],
+  "links": [
+    {
+      "source": "Counter.java:4:9",
+      "target": "Counter.java:2:17",
+      "relation": "writes_field",
+      "evidence": "native-java",
+      "line": 5,
+      "column": 9,
+      "name": "value",
+      "reason": "writes_field"
+    },
+    {
+      "source": "Counter.java:4:9",
+      "target": "Counter.java:2:17",
+      "relation": "reads_field",
+      "evidence": "native-java",
+      "line": 5,
+      "column": 17,
+      "name": "value",
+      "reason": "reads_field"
+    },
+    {
+      "source": "Counter.java:4:9",
+      "target": "Counter.java:2:17",
+      "relation": "reads_field",
+      "evidence": "native-java",
+      "line": 6,
+      "column": 16,
+      "name": "value",
+      "reason": "reads_field"
+    }
+  ]
+}

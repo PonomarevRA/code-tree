@@ -1,0 +1,63 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "72cc598f908699ac",
+    "nodes": 3,
+    "edges": 1,
+    "unresolved": 0,
+    "providers": {
+      "native-rust": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "lib.rs:1:4",
+      "file": "lib.rs",
+      "line": 1,
+      "column": 4,
+      "name": "double",
+      "kind": "function",
+      "signature": "double(1)",
+      "provider": "native-rust"
+    },
+    {
+      "id": "lib.rs:5:8",
+      "file": "lib.rs",
+      "line": 5,
+      "column": 8,
+      "name": "total",
+      "kind": "function",
+      "signature": "total(1)",
+      "provider": "native-rust"
+    },
+    {
+      "id": "lib.rs:1:5",
+      "file": "lib.rs",
+      "line": 1,
+      "column": 5,
+      "name": "lib.rs",
+      "kind": "module",
+      "signature": "lib.rs",
+      "provider": "native-rust"
+    }
+  ],
+  "links": [
+    {
+      "source": "lib.rs:5:8",
+      "target": "lib.rs:1:4",
+      "relation": "calls",
+      "evidence": "native-rust",
+      "line": 6,
+      "column": 5,
+      "name": "double",
+      "reason": "lexical-candidate"
+    }
+  ]
+}

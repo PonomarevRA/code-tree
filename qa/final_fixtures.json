@@ -1,0 +1,572 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "language": "Ballerina",
+      "suffix": ".bal",
+      "examples": [
+        {
+          "source": [
+            "function rebate(int initial) returns int {",
+            "    return initial / 5;",
+            "}",
+            "function settled(int initial) returns int {",
+            "    // rebate(123)",
+            "    return initial - rebate(initial);",
+            "}",
+            "public function cart(int x, int y) returns int {",
+            "    return settled(x) + settled(y);",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "rebate"
+            ],
+            [
+              4,
+              "settled"
+            ],
+            [
+              8,
+              "cart"
+            ]
+          ],
+          "calls": [
+            [
+              "settled",
+              6,
+              22,
+              "rebate"
+            ],
+            [
+              "cart",
+              9,
+              12,
+              "settled"
+            ],
+            [
+              "cart",
+              9,
+              25,
+              "settled"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "function lower(int x, int y) returns int {",
+            "    return x < y ? x : y;",
+            "}",
+            "function smallest(int x, int y, int z) returns int {",
+            "    string note = \"lower(3,4)\";",
+            "    return lower(x, lower(y,z));",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "lower"
+            ],
+            [
+              4,
+              "smallest"
+            ]
+          ],
+          "calls": [
+            [
+              "smallest",
+              6,
+              12,
+              "lower"
+            ],
+            [
+              "smallest",
+              6,
+              21,
+              "lower"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Common Lisp",
+      "suffix": ".lisp",
+      "examples": [
+        {
+          "source": [
+            "(defun grow (n) (+ n 4))",
+            "(defun boost (n)",
+            "  ; (grow 100)",
+            "  (* 3 (grow n)))",
+            "(defun rate (n) (boost (grow n)))"
+          ],
+          "declarations": [
+            [
+              1,
+              "grow"
+            ],
+            [
+              2,
+              "boost"
+            ],
+            [
+              5,
+              "rate"
+            ]
+          ],
+          "calls": [
+            [
+              "boost",
+              4,
+              9,
+              "grow"
+            ],
+            [
+              "rate",
+              5,
+              18,
+              "boost"
+            ],
+            [
+              "rate",
+              5,
+              25,
+              "grow"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "(defun tally (n)",
+            "  (if (zerop n) 0 (1+ (tally (1- n)))))",
+            "(defun together (x y)",
+            "  (let ((label \"tally(40)\"))",
+            "    (+ (tally x) (tally y))))"
+          ],
+          "declarations": [
+            [
+              1,
+              "tally"
+            ],
+            [
+              3,
+              "together"
+            ]
+          ],
+          "calls": [
+            [
+              "tally",
+              2,
+              24,
+              "tally"
+            ],
+            [
+              "together",
+              5,
+              9,
+              "tally"
+            ],
+            [
+              "together",
+              5,
+              19,
+              "tally"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Chapel",
+      "suffix": ".chpl",
+      "examples": [
+        {
+          "source": [
+            "proc debit(x: int): int {",
+            "  return x - 1;",
+            "}",
+            "proc post(x: int): int {",
+            "  // debit(48)",
+            "  return debit(x) * 2;",
+            "}",
+            "proc batch(x: int, y: int): int {",
+            "  return post(x) + debit(y);",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "debit"
+            ],
+            [
+              4,
+              "post"
+            ],
+            [
+              8,
+              "batch"
+            ]
+          ],
+          "calls": [
+            [
+              "post",
+              6,
+              10,
+              "debit"
+            ],
+            [
+              "batch",
+              9,
+              10,
+              "post"
+            ],
+            [
+              "batch",
+              9,
+              20,
+              "debit"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "private proc clip(a: int): int { return max(a, 0); }",
+            "proc quota(a: int): int {",
+            "  const hint = \"clip(45)\";",
+            "  return clip(clip(a) - 2);",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "clip"
+            ],
+            [
+              2,
+              "quota"
+            ]
+          ],
+          "calls": [
+            [
+              "quota",
+              4,
+              10,
+              "clip"
+            ],
+            [
+              "quota",
+              4,
+              15,
+              "clip"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Prolog",
+      "suffix": ".prolog",
+      "examples": [
+        {
+          "source": [
+            "vat(X, Y) :- Y is X // 5.",
+            "gross(X, Y) :-",
+            "    % vat(1, T)",
+            "    vat(X, T),",
+            "    Y is X + T.",
+            "receipt(A, B, Total) :-",
+            "    gross(A, C), gross(B, D), Total is C + D."
+          ],
+          "declarations": [
+            [
+              1,
+              "vat"
+            ],
+            [
+              2,
+              "gross"
+            ],
+            [
+              6,
+              "receipt"
+            ]
+          ],
+          "calls": [
+            [
+              "gross",
+              4,
+              5,
+              "vat"
+            ],
+            [
+              "receipt",
+              7,
+              5,
+              "gross"
+            ],
+            [
+              "receipt",
+              7,
+              18,
+              "gross"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "raise(X, Y) :- Y is X + 3.",
+            "adjust(X, Z) :-",
+            "    _Note = 'raise(4, Y)',",
+            "    raise(X, Y),",
+            "    raise(Y, Z)."
+          ],
+          "declarations": [
+            [
+              1,
+              "raise"
+            ],
+            [
+              2,
+              "adjust"
+            ]
+          ],
+          "calls": [
+            [
+              "adjust",
+              4,
+              5,
+              "raise"
+            ],
+            [
+              "adjust",
+              5,
+              5,
+              "raise"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "Raku",
+      "suffix": ".raku",
+      "examples": [
+        {
+          "source": [
+            "sub step(Int $n --> Int) {",
+            "    $n + 2",
+            "}",
+            "sub shifted(Int $n --> Int) {",
+            "    # step(90)",
+            "    step(step($n))",
+            "}",
+            "sub total(Int $n --> Int) { step($n) + shifted($n) }"
+          ],
+          "declarations": [
+            [
+              1,
+              "step"
+            ],
+            [
+              4,
+              "shifted"
+            ],
+            [
+              8,
+              "total"
+            ]
+          ],
+          "calls": [
+            [
+              "shifted",
+              6,
+              5,
+              "step"
+            ],
+            [
+              "shifted",
+              6,
+              10,
+              "step"
+            ],
+            [
+              "total",
+              8,
+              29,
+              "step"
+            ],
+            [
+              "total",
+              8,
+              40,
+              "shifted"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "sub ticket($base, $extra) { $base + $extra }",
+            "sub allotted($n) {",
+            "    my $note = \"ticket(7,4)\";",
+            "    return ticket($n, 1) + ticket($n, 2);",
+            "}"
+          ],
+          "declarations": [
+            [
+              1,
+              "ticket"
+            ],
+            [
+              2,
+              "allotted"
+            ]
+          ],
+          "calls": [
+            [
+              "allotted",
+              4,
+              12,
+              "ticket"
+            ],
+            [
+              "allotted",
+              4,
+              28,
+              "ticket"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "PureScript",
+      "suffix": ".purs",
+      "examples": [
+        {
+          "source": [
+            "module Billing where",
+            "import Prelude",
+            "",
+            "grow x = x + 4",
+            "post x =",
+            "  -- grow 73",
+            "  grow x * 2",
+            "load x = post (grow x)"
+          ],
+          "declarations": [
+            [
+              4,
+              "grow"
+            ],
+            [
+              5,
+              "post"
+            ],
+            [
+              8,
+              "load"
+            ]
+          ],
+          "calls": [
+            [
+              "post",
+              7,
+              3,
+              "grow"
+            ],
+            [
+              "load",
+              8,
+              10,
+              "post"
+            ],
+            [
+              "load",
+              8,
+              16,
+              "grow"
+            ]
+          ]
+        },
+        {
+          "source": [
+            "module Sale where",
+            "import Prelude",
+            "",
+            "tax :: Int -> Int",
+            "tax n = n * 2",
+            "",
+            "combined a b =",
+            "  let note = \"tax(66)\"",
+            "  in tax a + tax b"
+          ],
+          "declarations": [
+            [
+              5,
+              "tax"
+            ],
+            [
+              7,
+              "combined"
+            ]
+          ],
+          "calls": [
+            [
+              "combined",
+              9,
+              6,
+              "tax"
+            ],
+            [
+              "combined",
+              9,
+              14,
+              "tax"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "language": "negative",
+      "suffix": null,
+      "examples": [
+        {
+          "source": [
+            "2026-04-04 10:01:48 DEBUG widget: status(ok)",
+            "2026-04-04 10:01:49 DEBUG widget: queue(message)",
+            "2026-04-04 10:01:50 DEBUG widget: retry(3)"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "[service]",
+            "fallback = \"def reload(x): return flush(x)\"",
+            "timeout = 20",
+            "arguments = [\"start(4)\", \"restart(5)\"]"
+          ],
+          "declarations": [],
+          "calls": []
+        },
+        {
+          "source": [
+            "# Python examples in the handbook",
+            "Use a small pure function to normalize input.",
+            "```python",
+            "def clean(value):",
+            "    return value.strip()",
+            "def display(value):",
+            "    return clean(value)",
+            "```"
+          ],
+          "declarations": [],
+          "calls": []
+        }
+      ]
+    }
+  ]
+}

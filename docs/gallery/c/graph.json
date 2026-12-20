@@ -1,0 +1,87 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "972835d547ec04aa",
+    "nodes": 4,
+    "edges": 2,
+    "unresolved": 0,
+    "providers": {
+      "native-c": {
+        "files": 1,
+        "errors": 0
+      },
+      "native-cpp": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "main.c:3:5",
+      "file": "main.c",
+      "line": 3,
+      "column": 5,
+      "name": "quote",
+      "kind": "function",
+      "signature": "quote(1)",
+      "provider": "native-c"
+    },
+    {
+      "id": "main.c:1:1",
+      "file": "main.c",
+      "line": 1,
+      "column": 1,
+      "name": "main.c",
+      "kind": "module",
+      "signature": "main.c",
+      "provider": "native-c"
+    },
+    {
+      "id": "prices.h:1:19",
+      "file": "prices.h",
+      "line": 1,
+      "column": 19,
+      "name": "gross",
+      "kind": "function",
+      "signature": "gross(1)",
+      "provider": "native-cpp"
+    },
+    {
+      "id": "prices.h:1:20",
+      "file": "prices.h",
+      "line": 1,
+      "column": 20,
+      "name": "prices.h",
+      "kind": "module",
+      "signature": "prices.h",
+      "provider": "native-cpp"
+    }
+  ],
+  "links": [
+    {
+      "source": "main.c:3:5",
+      "target": "prices.h:1:19",
+      "relation": "calls",
+      "evidence": "native-c",
+      "line": 4,
+      "column": 12,
+      "name": "gross",
+      "reason": "lexical-candidate"
+    },
+    {
+      "source": "main.c:1:1",
+      "target": "prices.h:1:20",
+      "relation": "includes",
+      "evidence": "native-c",
+      "line": 1,
+      "column": 11,
+      "name": "prices.h",
+      "reason": "includes"
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "bd3a70f62b997f68",
+    "nodes": 3,
+    "edges": 1,
+    "unresolved": 0,
+    "providers": {
+      "native-bsl": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "Заказы.bsl:1:9",
+      "file": "Заказы.bsl",
+      "line": 1,
+      "column": 9,
+      "name": "Стоимость",
+      "kind": "function",
+      "signature": "Стоимость",
+      "provider": "native-bsl"
+    },
+    {
+      "id": "Заказы.bsl:5:9",
+      "file": "Заказы.bsl",
+      "line": 5,
+      "column": 9,
+      "name": "Итого",
+      "kind": "function",
+      "signature": "Итого",
+      "provider": "native-bsl"
+    },
+    {
+      "id": "Заказы.bsl:1:10",
+      "file": "Заказы.bsl",
+      "line": 1,
+      "column": 10,
+      "name": "Заказы.bsl",
+      "kind": "module",
+      "signature": "Заказы.bsl",
+      "provider": "native-bsl"
+    }
+  ],
+  "links": [
+    {
+      "source": "Заказы.bsl:5:9",
+      "target": "Заказы.bsl:1:9",
+      "relation": "calls",
+      "evidence": "native-bsl",
+      "line": 6,
+      "column": 13,
+      "name": "Стоимость",
+      "reason": "lexical-candidate"
+    }
+  ]
+}

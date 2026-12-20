@@ -1,0 +1,63 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "5cd04e5cfca7205c",
+    "nodes": 3,
+    "edges": 1,
+    "unresolved": 0,
+    "providers": {
+      "native-go": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "parser.go:5:17",
+      "file": "parser.go",
+      "line": 5,
+      "column": 17,
+      "name": "parseName",
+      "kind": "method",
+      "signature": "Parser.parseName(0)",
+      "provider": "native-go"
+    },
+    {
+      "id": "parser.go:9:6",
+      "file": "parser.go",
+      "line": 9,
+      "column": 6,
+      "name": "token",
+      "kind": "function",
+      "signature": "token(0)",
+      "provider": "native-go"
+    },
+    {
+      "id": "parser.go:1:1",
+      "file": "parser.go",
+      "line": 1,
+      "column": 1,
+      "name": "parser.go",
+      "kind": "module",
+      "signature": "parser.go",
+      "provider": "native-go"
+    }
+  ],
+  "links": [
+    {
+      "source": "parser.go:5:17",
+      "target": "parser.go:9:6",
+      "relation": "calls",
+      "evidence": "native-go",
+      "line": 6,
+      "column": 12,
+      "name": "token",
+      "reason": "lexical-candidate"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If Code Tree contributes to your research, cite this software and specify the commit and analysis flags used."
+type: software
+title: "Code Tree: Incremental code graphs for multilingual static analysis"
+authors:
+  - name: PonomarevRA
+    website: "https://github.com/PonomarevRA"
+version: "0.1.0"
+date-released: 2026-12-21
+license: MIT
+repository-code: "https://github.com/PonomarevRA/code-tree"
+url: "https://github.com/PonomarevRA/code-tree"
+abstract: >-
+  Code Tree builds and queries source code graphs in C++20. It supports
+  incremental updates, analysis of change impact, embedded languages,
+  a streaming protocol, optional Tree-sitter grammars and a C API.
+keywords:
+  - static analysis
+  - software engineering
+  - call graph
+  - code intelligence
+  - incremental indexing
+  - program comprehension
+  - change impact analysis

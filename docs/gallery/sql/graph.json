@@ -1,0 +1,91 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "0c6907b0def85cff",
+    "nodes": 4,
+    "edges": 2,
+    "unresolved": 1,
+    "providers": {
+      "native-sql": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "report.sql:1:14",
+      "file": "report.sql",
+      "line": 1,
+      "column": 14,
+      "name": "orders",
+      "kind": "table",
+      "signature": "orders",
+      "provider": "native-sql"
+    },
+    {
+      "id": "report.sql:2:14",
+      "file": "report.sql",
+      "line": 2,
+      "column": 14,
+      "name": "totals",
+      "kind": "table",
+      "signature": "totals",
+      "provider": "native-sql"
+    },
+    {
+      "id": "report.sql:4:1",
+      "file": "report.sql",
+      "line": 4,
+      "column": 1,
+      "name": "INSERT",
+      "kind": "query",
+      "signature": "INSERT",
+      "provider": "native-sql",
+      "unresolved": [
+        {
+          "line": 5,
+          "column": 8,
+          "name": "SUM",
+          "reason": "unresolved"
+        }
+      ]
+    },
+    {
+      "id": "report.sql:1:15",
+      "file": "report.sql",
+      "line": 1,
+      "column": 15,
+      "name": "report.sql",
+      "kind": "module",
+      "signature": "report.sql",
+      "provider": "native-sql"
+    }
+  ],
+  "links": [
+    {
+      "source": "report.sql:4:1",
+      "target": "report.sql:2:14",
+      "relation": "writes",
+      "evidence": "native-sql",
+      "line": 4,
+      "column": 13,
+      "name": "totals",
+      "reason": "writes"
+    },
+    {
+      "source": "report.sql:4:1",
+      "target": "report.sql:1:14",
+      "relation": "reads",
+      "evidence": "native-sql",
+      "line": 5,
+      "column": 25,
+      "name": "orders",
+      "reason": "reads"
+    }
+  ]
+}

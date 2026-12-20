@@ -1,0 +1,14 @@
+[
+  {"id":"cs-qualified","files":{"A.cs":"static class Left {\n public static int Read()=>1;\n}\nstatic class Right {\n public static int Read()=>2;\n}\nclass Runner {\n int Run()=>Left.Read()+Right.Read();\n}\n"},"expected":[["A.cs",8,"A.cs",2],["A.cs",8,"A.cs",5]]},
+  {"id":"cs-named","files":{"A.cs":"class Entry {\n int Store(int n, string tag)=>n;\n int Store(int n, int count)=>n+count;\n int Run()=>Store(tag: \"ok\", n: 1);\n}\n"},"expected":[["A.cs",4,"A.cs",2]]},
+  {"id":"cs-parameter-hidden","files":{"A.cs":"class Entry {\n void Flush() {}\n void Run(System.Action Flush) { Flush(); }\n}\n"},"expected":[]},
+  {"id":"cs-partial","files":{"A.cs":"partial class Registry {\n public int Load()=>Total();\n}\n","B.cs":"partial class Registry {\n int Total()=>1;\n}\n"},"expected":[["A.cs",2,"B.cs",2]]},
+  {"id":"cs-typed-generic","files":{"A.cs":"class Entry {\n T Echo<T>(T item)=>item;\n int Run()=>Echo<int>(42);\n}\n"},"expected":[["A.cs",3,"A.cs",2]]},
+  {"id":"cs-receiver","files":{"A.cs":"class Reader {\n public int Read()=>1;\n}\nclass Entry {\n int Read()=>2;\n int Run(Reader other)=>other.Read()+Read();\n}\n"},"expected":[["A.cs",6,"A.cs",2],["A.cs",6,"A.cs",5]]},
+  {"id":"py-nested","files":{"app.py":"def leaf(): return 8\ndef outer():\n    def inner(): return leaf()\n    return inner()\n"},"expected":[["app.py",3,"app.py",1],["app.py",2,"app.py",3]]},
+  {"id":"py-multiline","files":{"service.py":"def prepare(x): return x\n","app.py":"from service import (\n    prepare as transform,\n)\nasync def run(value):\n    return transform(value)\n"},"expected":[["app.py",4,"service.py",1]]},
+  {"id":"py-shadow-alias","files":{"service.py":"def send(): pass\n","app.py":"import service as svc\ndef local(svc): svc.send()\ndef run(): svc.send()\n"},"expected":[["app.py",3,"service.py",1]]},
+  {"id":"py-comprehension","files":{"app.py":"def parse(): return 0\ndef call_all(parsers):\n    return [parse() for parse in parsers]\n"},"expected":[]},
+  {"id":"py-unicode","files":{"app.py":"def сумма(a, b): return a + b\ndef итог():\n    return сумма(1, 2)\n"},"expected":[["app.py",2,"app.py",1]]},
+  {"id":"py-multicall","files":{"app.py":"def inner(): return 1\ndef wrap(x): return x\ndef run(): return wrap(inner()) + inner()\n"},"expected":[["app.py",3,"app.py",1],["app.py",3,"app.py",2]]}
+]

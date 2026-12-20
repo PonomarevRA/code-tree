@@ -1,0 +1,295 @@
+#include "languages/plugins.hpp"
+#include "contracts/solc.hpp"
+#include "release.hpp"
+#include "fragments/request.hpp"
+#include <optional>
+#include "structure_flags.hpp"
+#include "query.hpp"
+#include "impact.hpp"
+#include "impact_changes.hpp"
+#include "symbol_index.hpp"
+#include "stream.hpp"
+#include "profile_store.hpp"
+#include "archive_cli.hpp"
+#include "archive_stats.hpp"
+#include "storage/scratch.hpp"
+#include <cmath>
+#include <clocale>
+#include <charconv>
+#include <iostream>
+
+namespace {
+using namespace ct;
+constexpr Text usage=R"(code-tree build ROOT SNAPSHOT [--skip-nontext] [--plugin LIB ...] [--grammar .suffix=FILE ...] [--jobs N] [--index] [--incremental [--segmented]] [--docs] [--semantic] [--structure[=BLOCKS]] [--infer] [--probabilistic] [--archive] [--define SYMBOL ...]
+code-tree stream SNAPSHOT [--plugin LIB ...] [--grammar .suffix=FILE ...] [--jobs N] [--index] [--incremental [--segmented]] [--docs] [--semantic] [--structure[=BLOCKS]] [--infer] [--probabilistic] [--archive] [--define SYMBOL ...] < frames
+code-tree update PREVIOUS SNAPSHOT [--plugin LIB ...] [--grammar .suffix=FILE ...] < changes
+code-tree solc INPUT.json OUTPUT.json SNAPSHOT
+code-tree solc BUILD-INFO.json SNAPSHOT
+code-tree grammar-rules GRAMMAR
+code-tree detect-language [--context API] < fragment
+code-tree profile SNAPSHOT [--min-confidence 0..1] [--calibration FILE]
+code-tree pack SNAPSHOT ARCHIVE
+code-tree unpack ARCHIVE SNAPSHOT
+code-tree archive-verify ARCHIVE
+code-tree VACUUM [FULL] [VERBOSE] [ANALYZE] ARCHIVE [--background STATUS]
+code-tree ANALYZE ARCHIVE
+code-tree archive-space ARCHIVE
+code-tree archive-vacuum ARCHIVE [--auto]
+code-tree archive-update ARCHIVE [--plugin LIB ...] [--grammar .suffix=FILE ...] [--autovacuum] < changes
+code-tree archive-read ARCHIVE ARTIFACT OFFSET LENGTH
+code-tree archive-compact ARCHIVE NEW_ARCHIVE [--background]
+code-tree stats|verify|export SNAPSHOT
+code-tree node|stable SNAPSHOT ID
+code-tree symbol|search|callers|callees|tree SNAPSHOT KEY [--limit N]
+code-tree changed-files BEFORE AFTER
+code-tree impact SNAPSHOT (--file PATH ... | --node ID ...) [--budget N]
+code-tree path SNAPSHOT FROM TO [--budget N]
+)";
+
+// Parse strict decimal integers instead of accepting prefixes or negative limits.
+size_t positive(Text value) {
+    size_t n=0;
+    auto end=value.data()+value.size();
+    auto result=std::from_chars(value.data(),end,n);
+    if (result.ec!=std::errc{} || result.ptr!=end || !n || n>10000)
+        throw std::invalid_argument("expected an integer from 1 to 10000");
+    return n;
+}
+
+// Counters describe payload writes, excluding filesystem metadata.
+std::string io(const WriteStats& stats) {
+    return std::string(R"({"cloned":)")+(stats.cloned?"true":"false")+
+           R"(,"bytes":)"+std::to_string(stats.size)+
+           R"(,"written":)"+std::to_string(stats.written)+
+           R"(,"blocks":)"+std::to_string(stats.blocks)+"}";
+}
+
+// Accept repeated roots in one coordinate system and one bounded edge budget.
+ImpactRequest impact_request(const std::vector<Text>& args) {
+    ImpactRequest request;
+    bool budget=false;
+    for (size_t i=2;i<args.size();i+=2) {
+        if (i+1==args.size() || args[i+1].empty())
+            throw std::invalid_argument("missing impact option value");
+        Text value=args[i+1];
+        if (args[i]=="--file") request.files.push_back(value);
+        else if (args[i]=="--node") request.nodes.push_back(value);
+        else if (args[i]=="--budget" && !budget) {
+            request.budget=positive(value);
+            budget=true;
+        } else throw std::invalid_argument("invalid impact option");
+    }
+    return request;
+}
+
+// Resolve both generations before emitting the first path.
+void changed(const std::vector<Text>& args) {
+    if (args.size()!=3) throw std::invalid_argument("expected BEFORE AFTER");
+    auto files=changed_files(args[1],args[2],cli::cache_limit());
+    std::cout << R"({"files":[)";
+    for (size_t i=0;i<files.size();++i) {
+        if (i) std::cout << ',';
+        std::cout << quote(files[i]);
+    }
+    std::cout << "]}\n";
+}
+
+// Read one byte past the limit to distinguish a full buffer from overflow.
+// Only stable labels are returned, even if the input contains credentials.
+void detect_language(const std::vector<Text>& args) {
+    if (args.size()!=1 && !(args.size()==3 && args[1]=="--context"))
+        throw std::invalid_argument("expected detect-language [--context API]");
+    char bytes[16385];
+    std::cin.read(bytes,sizeof bytes);
+    if (std::cin.bad()) throw std::runtime_error("fragment input failed");
+    auto result=fragments::recognize(Text(bytes,size_t(std::cin.gcount())),args.size()==3?args[2]:Text{});
+    std::cout << "{\"language\":" << quote(result.language)
+              << ",\"score\":" << result.score << ",\"reason\":" << quote(result.reason) << "}\n";
+}
+
+// Reject unsupported compiler flags explicitly. No fallback process is ever started.
+void execute(const std::vector<Text>& a) {
+    if (a.size()==1 && a[0]=="--version") return print_version(std::cout);
+    if (!a.empty() && a[0]=="detect-language") return detect_language(a);
+    if (a.size()<2) throw std::invalid_argument(std::string(usage));
+    auto cmd=a[0];
+    cli::Plugins plugins;
+    if (cmd=="solc" && (a.size()==3 || a.size()==4)) {
+        std::cout << solc::import_ast(a[1],a.size()==4?a[2]:Text{},a.back()) << '\n';
+        return;
+    }
+    if (cmd=="grammar-rules" && a.size()==2) {
+        auto file=cli::Plugins::source(a[1]);
+        check_utf8(file.text);
+        std::cout<<grammar_hints(file).json()<<'\n';
+        return;
+    }
+    if (cmd=="archive-update") {
+        const Languages* languages=nullptr;
+        std::vector<Text> args{cmd,a[1]};
+        for (size_t i=2;i<a.size();++i) {
+            if (a[i]=="--plugin" && i+1<a.size()) languages=plugins.load(a[++i]);
+            else if (a[i]=="--grammar" && i+1<a.size()) languages=plugins.guide(a[++i]);
+            else args.push_back(a[i]);
+        }
+        return cli::archive_command(args,languages);
+    }
+    if (cli::keyword(cmd,"VACUUM") || cli::keyword(cmd,"ANALYZE")) return cli::maintenance(a);
+    if (cmd=="pack" || cmd=="unpack" || cmd=="archive-verify" ||
+        cmd=="archive-space" || cmd=="archive-vacuum" ||
+        cmd=="archive-read" || cmd=="archive-compact") return cli::archive_command(a);
+    if (cmd=="changed-files") return changed(a);
+    // Read commands accept the same snapshot path in either storage form.
+    // Pin one generation for every logical file opened by this command.
+    bool read=cmd=="impact" || cmd=="profile" || cmd=="stats" || cmd=="export" || cmd=="verify" ||
+              cmd=="symbol" || cmd=="search" || cmd=="callers" || cmd=="callees" ||
+              cmd=="node" || cmd=="stable" || cmd=="tree" || cmd=="path";
+    std::optional<ArchiveView> archiveView;
+    std::optional<ArchiveSession> access;
+    if (read && fs::is_regular_file(fs::symlink_status(a[1]))) {
+        archiveView.emplace(a[1],cli::cache_limit());
+        if (cmd=="stats" && a.size()==2) {
+            std::cout << archive_metadata(*archiveView) << '\n';
+            return;
+        }
+        access.emplace(&*archiveView,a[1]);
+        if (cmd=="verify") archiveView->verify();
+    }
+    if (cmd=="impact") return impact(Snapshot(a[1]),impact_request(a),std::cout);
+    if (cmd=="profile") {
+        double minimum=0;
+        fs::path calibration;
+        bool filtered=false;
+        for (size_t i=2;i<a.size();i+=2) {
+            if (i+1>=a.size() || a[i+1].empty()) throw std::invalid_argument("missing profile option value");
+            if (a[i]=="--calibration" && calibration.empty()) {
+                calibration=a[i+1];
+                continue;
+            }
+            if (a[i]!="--min-confidence" || filtered) throw std::invalid_argument("invalid profile option");
+            filtered=true;
+            auto end=a[i+1].data()+a[i+1].size();
+            auto parsed=std::from_chars(a[i+1].data(),end,minimum);
+            if (parsed.ptr!=end || parsed.ec!=std::errc{} || !std::isfinite(minimum) || minimum<0 || minimum>1)
+                throw std::invalid_argument("invalid confidence threshold");
+        }
+        return profile::render(a[1],minimum,std::cout,calibration);
+    }
+    if (cmd=="build" || cmd=="stream" || cmd=="update") {
+        size_t start=cmd=="stream" ? 2 : 3;
+        if (a.size()<start) throw std::invalid_argument(std::string(usage));
+        Options options;
+        bool selected=false,archive=false;
+        if (cmd=="update") {
+            if (a[1].empty()) throw std::invalid_argument("expected previous snapshot");
+            options.previous=a[1];
+        }
+        for (size_t i=start;i<a.size();++i) {
+            if (a[i]=="--index") options.index=true;
+            else if (a[i]=="--skip-nontext" && cmd=="build") {
+                options.onNonText=[](Text path,Text reason) {
+                    std::cerr << R"({"skipped":)" << quote(path) << R"(,"reason":)" << quote(reason) << "}\n";
+                };
+            }
+            else if (a[i]=="--plugin" && i+1<a.size()) options.languages=plugins.load(a[++i]);
+            else if (a[i]=="--grammar" && i+1<a.size()) options.languages=plugins.guide(a[++i]);
+            else if (a[i]=="--jobs" && cmd!="update" && i+1<a.size())
+                options.workers=unsigned(positive(a[++i]));
+            else if (a[i]=="--segmented" && cmd!="update") options.segmented=true;
+            else if (a[i]=="--docs" && cmd!="update") options.documentation=true;
+            else if (a[i]=="--incremental" && cmd!="update") options.incremental=true;
+            else if (a[i]=="--archive" && cmd!="update") archive=true;
+            else if (a[i]=="--probabilistic" && cmd!="update") options.probabilistic=true;
+            else if (a[i]=="--infer" && cmd!="update") options.infer=true;
+            else if (cmd!="update" && (a[i]=="--structure" || a[i].starts_with("--structure="))) {
+                options.structure=structure_flags(a[i],selected);
+                if (options.structure) options.semantic=true;
+            }
+            else if (a[i]=="--semantic" && cmd!="update") options.semantic=true;
+            else if (a[i]=="--define" && i+1<a.size()) options.defines.emplace_back(a[++i]);
+            else throw std::invalid_argument("expected --skip-nontext (build only), --plugin LIB, --jobs N, --segmented, --index, --docs, --incremental, --semantic, --structure, --infer, --archive, --probabilistic or --define SYMBOL");
+        }
+        fs::path folder=a[start-1];
+        if (archive) {
+            if (fs::exists(folder) || fs::is_symlink(folder)) throw std::invalid_argument("archive already exists");
+            ArchiveSession stage(nullptr,folder);
+            options.index=true;
+            if (cmd=="build") directory(a[1],stage.next(),options);
+            else stream(std::cin,stage.next(),options);
+            return cli::report(stage.publish(folder));
+        }
+        auto stats=cmd=="build" ? directory(a[1],folder,options) : stream(std::cin,folder,options);
+        if (cmd=="update")
+            std::cout << R"({"parsed":)" << stats.parsed << R"(,"rebound":)" << stats.bound
+                      << R"(,"reused":)" << stats.reused << R"(,"deleted":)" << stats.deleted
+                      << R"(,"decodedFiles":)" << stats.decodedFiles << R"(,"summaryFiles":)" << stats.summaryFiles
+                      << R"(,"bindingLookups":)" << stats.bindingLookups
+                      << R"(,"selective":)" << (stats.selective?"true":"false")
+                      << R"(,"patched":)" << (stats.patched?"true":"false")
+                      << R"(,"callBlocks":)" << stats.callBlocks
+                      << R"(,"nodeBlocks":)" << stats.nodeBlocks
+                      << R"(,"reverseBlocks":)" << stats.reverseBlocks
+                      << R"(,"locationBlocks":)" << stats.locationBlocks
+                      << R"(,"reusedMethods":)" << stats.reusedMethods
+                      << R"(,"reusedRecords":)" << stats.reusedRecords
+                      << R"(,"fastUpdate":)" << (stats.fastUpdate?"true":"false")
+                      << R"(,"graphIO":)" << io(stats.graph) << R"(,"indexIO":)" << io(stats.index)
+                      << R"(,"symbolIO":)" << io(stats.symbols)
+                      << R"(,"bindingIO":)" << io(stats.bindings)
+                      << (stats.profile.size ? R"(,"profileIO":)"+io(stats.profile) : std::string{})
+                      << R"(,"snapshot":)" << Snapshot(folder).metadata() << "}\n";
+        else query(Snapshot(folder),"stats","","",0,std::cout);
+        return;
+    }
+    if (!read) throw std::invalid_argument("unknown command");
+    Text key,target;
+    size_t limit=20;
+    if (cmd=="stats" || cmd=="export" || cmd=="verify") {
+        if (a.size()!=2) throw std::invalid_argument("expected a snapshot");
+    } else if (cmd=="path") {
+        if (a.size()!=4 && !(a.size()==6 && a[4]=="--budget"))
+            throw std::invalid_argument("expected FROM TO [--budget N]");
+        key=a[2];
+        target=a[3];
+        limit=a.size()==6 ? positive(a[5]) : 10000;
+    } else {
+        if (a.size()!=3 && !(a.size()==5 && a[3]=="--limit" && cmd!="node" && cmd!="stable"))
+            throw std::invalid_argument("expected KEY [--limit N]");
+        key=a[2];
+        if (a.size()==5) limit=positive(a[4]);
+    }
+    Snapshot graph(a[1]);
+    if (cmd=="verify" && graph.metadata().find(R"("probabilistic":true)")!=Text::npos)
+        profile::verify(a[1],graph);
+    if (cmd=="stable") {
+        std::cout << R"({"stableId":)" << quote(stable_id(graph,graph.find(key))) << "}\n";
+    } else if (cmd=="symbol") {
+        auto ids=SymbolIndex(a[1],graph).exact(graph,key,limit+1);
+        symbol_rows(graph,ids,limit,std::cout);
+    } else query(graph,cmd,key,target,limit,std::cout);
+}
+}
+
+// Only the CLI sets the process locale. The library inherits the caller's locale.
+int main(int argc,char** argv) {
+    std::ios::sync_with_stdio(false);
+    if (!std::setlocale(LC_CTYPE,"C.UTF-8")) std::setlocale(LC_CTYPE,"en_US.UTF-8");
+    try {
+        // Keep machine-readable stdout stable. The opt-in report measures
+        // scratch payload, excluding final artifacts and filesystem metadata.
+        const auto* diagnostics=std::getenv("CT_SCRATCH_STATS");
+        if (diagnostics && ct::Text(diagnostics)=="1") {
+            ct::storage::scratch_observer=[](const char* name,size_t size,size_t written,size_t read) noexcept {
+                std::fprintf(stderr,"{\"scratch\":\"%s\",\"bytes\":%zu,\"written\":%zu,\"read\":%zu}\n",
+                             name,size,written,read);
+            };
+        }
+        if (argc==2 && ct::Text(argv[1])=="--help") std::cout << usage;
+        else execute(std::vector<ct::Text>(argv+1,argv+argc));
+        std::cout.flush();
+        return std::cout ? 0 : 1;
+    } catch (const std::exception& e) {
+        std::cerr << "code-tree: " << e.what() << '\n';
+        return 1;
+    }
+}

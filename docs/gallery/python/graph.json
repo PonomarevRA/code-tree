@@ -1,0 +1,91 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "8ccbe36b0646fe91",
+    "nodes": 4,
+    "edges": 2,
+    "unresolved": 1,
+    "providers": {
+      "native-python": {
+        "files": 2,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "app.py:4:5",
+      "file": "app.py",
+      "line": 4,
+      "column": 5,
+      "name": "title",
+      "kind": "function",
+      "signature": "title()",
+      "provider": "native-python"
+    },
+    {
+      "id": "app.py:1:1",
+      "file": "app.py",
+      "line": 1,
+      "column": 1,
+      "name": "app.py",
+      "kind": "module",
+      "signature": "app.py",
+      "provider": "native-python"
+    },
+    {
+      "id": "helpers.py:1:5",
+      "file": "helpers.py",
+      "line": 1,
+      "column": 5,
+      "name": "normalize",
+      "kind": "function",
+      "signature": "normalize()",
+      "provider": "native-python",
+      "unresolved": [
+        {
+          "line": 2,
+          "column": 18,
+          "name": "strip",
+          "reason": "unresolved"
+        }
+      ]
+    },
+    {
+      "id": "helpers.py:1:6",
+      "file": "helpers.py",
+      "line": 1,
+      "column": 6,
+      "name": "helpers.py",
+      "kind": "module",
+      "signature": "helpers.py",
+      "provider": "native-python"
+    }
+  ],
+  "links": [
+    {
+      "source": "app.py:4:5",
+      "target": "helpers.py:1:5",
+      "relation": "calls",
+      "evidence": "native-python",
+      "line": 5,
+      "column": 12,
+      "name": "clean",
+      "reason": "bound"
+    },
+    {
+      "source": "app.py:4:5",
+      "target": "helpers.py:1:5",
+      "relation": "calls",
+      "evidence": "native-python",
+      "line": 5,
+      "column": 28,
+      "name": "clean",
+      "reason": "bound"
+    }
+  ]
+}

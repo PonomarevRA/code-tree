@@ -1,0 +1,161 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "d79ce685df7a11cf",
+    "nodes": 7,
+    "edges": 6,
+    "unresolved": 1,
+    "providers": {
+      "native-python": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "route.py:4:5",
+      "file": "route.py",
+      "line": 4,
+      "column": 5,
+      "name": "find_tag",
+      "kind": "function",
+      "signature": "find_tag()",
+      "provider": "native-python",
+      "unresolved": [
+        {
+          "line": 5,
+          "column": 15,
+          "name": "search",
+          "reason": "unresolved"
+        }
+      ]
+    },
+    {
+      "id": "route.py:5:22",
+      "file": "route.py",
+      "line": 5,
+      "column": 22,
+      "name": "Regex",
+      "kind": "embedded:regex",
+      "signature": "python",
+      "provider": "native-python"
+    },
+    {
+      "id": "route.py:5:24",
+      "file": "route.py",
+      "line": 5,
+      "column": 24,
+      "name": "tag",
+      "kind": "embedded:regex-capture",
+      "signature": "1",
+      "provider": "native-python"
+    },
+    {
+      "id": "route.py:5:32",
+      "file": "route.py",
+      "line": 5,
+      "column": 32,
+      "name": "bracket",
+      "kind": "embedded:regex-character-class",
+      "signature": "bracket",
+      "provider": "native-python"
+    },
+    {
+      "id": "route.py:5:37",
+      "file": "route.py",
+      "line": 5,
+      "column": 37,
+      "name": "+",
+      "kind": "embedded:regex-quantifier",
+      "signature": "+",
+      "provider": "native-python"
+    },
+    {
+      "id": "route.py:5:40",
+      "file": "route.py",
+      "line": 5,
+      "column": 40,
+      "name": "tag",
+      "kind": "embedded:regex-backreference",
+      "signature": "tag",
+      "provider": "native-python"
+    },
+    {
+      "id": "route.py:1:1",
+      "file": "route.py",
+      "line": 1,
+      "column": 1,
+      "name": "route.py",
+      "kind": "module",
+      "signature": "route.py",
+      "provider": "native-python"
+    }
+  ],
+  "links": [
+    {
+      "source": "route.py:5:22",
+      "target": "route.py:5:24",
+      "relation": "contains",
+      "evidence": "native-python",
+      "line": 5,
+      "column": 24,
+      "name": "tag",
+      "reason": "contains"
+    },
+    {
+      "source": "route.py:5:22",
+      "target": "route.py:5:40",
+      "relation": "contains",
+      "evidence": "native-python",
+      "line": 5,
+      "column": 40,
+      "name": "tag",
+      "reason": "contains"
+    },
+    {
+      "source": "route.py:5:24",
+      "target": "route.py:5:32",
+      "relation": "contains",
+      "evidence": "native-python",
+      "line": 5,
+      "column": 32,
+      "name": "bracket",
+      "reason": "contains"
+    },
+    {
+      "source": "route.py:5:24",
+      "target": "route.py:5:37",
+      "relation": "contains",
+      "evidence": "native-python",
+      "line": 5,
+      "column": 37,
+      "name": "+",
+      "reason": "contains"
+    },
+    {
+      "source": "route.py:5:40",
+      "target": "route.py:5:24",
+      "relation": "references",
+      "evidence": "native-python",
+      "line": 5,
+      "column": 40,
+      "name": "tag",
+      "reason": "references"
+    },
+    {
+      "source": "route.py:1:1",
+      "target": "route.py:5:22",
+      "relation": "contains",
+      "evidence": "native-python",
+      "line": 5,
+      "column": 22,
+      "name": "Regex",
+      "reason": "contains"
+    }
+  ]
+}

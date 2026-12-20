@@ -1,0 +1,143 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "d08564f7516a6f87",
+    "nodes": 5,
+    "edges": 7,
+    "unresolved": 0,
+    "providers": {
+      "native-solidity": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "Meter.sol:1:10",
+      "file": "Meter.sol",
+      "line": 1,
+      "column": 10,
+      "name": "Meter",
+      "kind": "contract",
+      "signature": "Meter",
+      "provider": "native-solidity"
+    },
+    {
+      "id": "Meter.sol:2:17",
+      "file": "Meter.sol",
+      "line": 2,
+      "column": 17,
+      "name": "count",
+      "kind": "state-variable",
+      "signature": "count",
+      "provider": "native-solidity"
+    },
+    {
+      "id": "Meter.sol:3:11",
+      "file": "Meter.sol",
+      "line": 3,
+      "column": 11,
+      "name": "Changed",
+      "kind": "event",
+      "signature": "Changed",
+      "provider": "native-solidity"
+    },
+    {
+      "id": "Meter.sol:5:14",
+      "file": "Meter.sol",
+      "line": 5,
+      "column": 14,
+      "name": "tick",
+      "kind": "function",
+      "signature": "tick",
+      "provider": "native-solidity"
+    },
+    {
+      "id": "Meter.sol:1:11",
+      "file": "Meter.sol",
+      "line": 1,
+      "column": 11,
+      "name": "Meter.sol",
+      "kind": "module",
+      "signature": "Meter.sol",
+      "provider": "native-solidity"
+    }
+  ],
+  "links": [
+    {
+      "source": "Meter.sol:1:10",
+      "target": "Meter.sol:2:17",
+      "relation": "contains",
+      "evidence": "native-solidity",
+      "line": 2,
+      "column": 17,
+      "name": "count",
+      "reason": "contains"
+    },
+    {
+      "source": "Meter.sol:1:10",
+      "target": "Meter.sol:3:11",
+      "relation": "contains",
+      "evidence": "native-solidity",
+      "line": 3,
+      "column": 11,
+      "name": "Changed",
+      "reason": "contains"
+    },
+    {
+      "source": "Meter.sol:1:10",
+      "target": "Meter.sol:5:14",
+      "relation": "contains",
+      "evidence": "native-solidity",
+      "line": 5,
+      "column": 14,
+      "name": "tick",
+      "reason": "contains"
+    },
+    {
+      "source": "Meter.sol:5:14",
+      "target": "Meter.sol:2:17",
+      "relation": "writes",
+      "evidence": "native-solidity",
+      "line": 6,
+      "column": 9,
+      "name": "count",
+      "reason": "writes"
+    },
+    {
+      "source": "Meter.sol:5:14",
+      "target": "Meter.sol:2:17",
+      "relation": "reads",
+      "evidence": "native-solidity",
+      "line": 6,
+      "column": 17,
+      "name": "count",
+      "reason": "reads"
+    },
+    {
+      "source": "Meter.sol:5:14",
+      "target": "Meter.sol:3:11",
+      "relation": "emits",
+      "evidence": "native-solidity",
+      "line": 7,
+      "column": 14,
+      "name": "Changed",
+      "reason": "emits"
+    },
+    {
+      "source": "Meter.sol:5:14",
+      "target": "Meter.sol:2:17",
+      "relation": "reads",
+      "evidence": "native-solidity",
+      "line": 7,
+      "column": 22,
+      "name": "count",
+      "reason": "reads"
+    }
+  ]
+}

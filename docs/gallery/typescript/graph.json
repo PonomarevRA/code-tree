@@ -1,0 +1,113 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "ec6a33e9754a109d",
+    "nodes": 6,
+    "edges": 3,
+    "unresolved": 0,
+    "providers": {
+      "native-typescript": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "notify.ts:6:5",
+      "file": "notify.ts",
+      "line": 6,
+      "column": 5,
+      "name": "send",
+      "kind": "method",
+      "signature": "Email.send(0)",
+      "provider": "native-typescript"
+    },
+    {
+      "id": "notify.ts:9:10",
+      "file": "notify.ts",
+      "line": 9,
+      "column": 10,
+      "name": "notify",
+      "kind": "function",
+      "signature": "notify(1)",
+      "provider": "native-typescript"
+    },
+    {
+      "id": "notify.ts:1:11",
+      "file": "notify.ts",
+      "line": 1,
+      "column": 11,
+      "name": "Channel",
+      "kind": "interface",
+      "signature": "Channel",
+      "provider": "native-typescript"
+    },
+    {
+      "id": "notify.ts:2:5",
+      "file": "notify.ts",
+      "line": 2,
+      "column": 5,
+      "name": "send",
+      "kind": "method",
+      "signature": "Channel.send(0)",
+      "provider": "native-typescript"
+    },
+    {
+      "id": "notify.ts:5:7",
+      "file": "notify.ts",
+      "line": 5,
+      "column": 7,
+      "name": "Email",
+      "kind": "class",
+      "signature": "Email",
+      "provider": "native-typescript"
+    },
+    {
+      "id": "notify.ts:1:12",
+      "file": "notify.ts",
+      "line": 1,
+      "column": 12,
+      "name": "notify.ts",
+      "kind": "module",
+      "signature": "notify.ts",
+      "provider": "native-typescript"
+    }
+  ],
+  "links": [
+    {
+      "source": "notify.ts:9:10",
+      "target": "notify.ts:2:5",
+      "relation": "calls",
+      "evidence": "native-typescript",
+      "line": 10,
+      "column": 13,
+      "name": "send",
+      "reason": "lexical-candidate"
+    },
+    {
+      "source": "notify.ts:9:10",
+      "target": "notify.ts:6:5",
+      "relation": "dispatches_to",
+      "evidence": "native-typescript",
+      "line": 10,
+      "column": 13,
+      "name": "send",
+      "reason": "dispatches_to"
+    },
+    {
+      "source": "notify.ts:5:7",
+      "target": "notify.ts:1:11",
+      "relation": "implements",
+      "evidence": "native-typescript",
+      "line": 5,
+      "column": 24,
+      "name": "Channel",
+      "reason": "implements"
+    }
+  ]
+}

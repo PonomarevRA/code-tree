@@ -1,0 +1,17 @@
+{
+  "language": "Solidity",
+  "sources": {
+    "Vault.sol": {
+      "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ninterface IReader { function read(uint n) external view returns (uint); }\ncontract Router {\n    address internal implementation;\n    IReader internal reader;\n    function quote(uint n) external view returns (uint) { return reader.read(n); }\n    function forward(bytes calldata data) external returns (bool) {\n        (bool ok,) = implementation.delegatecall(data);\n        return ok;\n    }\n    function invoke(address target, bytes memory data) external view returns (bool) {\n        (bool ok,) = target.staticcall(data);\n        return ok;\n    }\n    function relay(address destination) internal {\n        assembly { pop(delegatecall(gas(), destination, 0, 0, 0, 0)) }\n    }\n}\n"
+    }
+  },
+  "settings": {
+    "outputSelection": {
+      "*": {
+        "": [
+          "ast"
+        ]
+      }
+    }
+  }
+}

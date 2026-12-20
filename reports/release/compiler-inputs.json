@@ -1,0 +1,82 @@
+{
+  "JavacParser.java": {
+    "sha256": "17ee0624b2d21c713b2ec2e3e6768475d84393330e5bfe5b482dfbac4c65db82",
+    "url": "https://raw.githubusercontent.com/openjdk/jdk/jdk-23-ga/src/jdk.compiler/share/classes/com/sun/tools/javac/parser/JavacParser.java"
+  },
+  "LanguageParser.cs": {
+    "sha256": "0b94e34ac129d06b22b86eaf1777c6a15562e4c976147431677619ca1d976000",
+    "url": "https://raw.githubusercontent.com/dotnet/roslyn/main/src/Compilers/CSharp/Portable/Parser/LanguageParser.cs"
+  },
+  "Lexer.cpp": {
+    "sha256": "dd26af8cf72ad0e3b9db11b6a53bbb430c686ebbc8d26cec860e5cb2116a733e",
+    "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-19.1.7/clang/lib/Lex/Lexer.cpp"
+  },
+  "Parse.zig": {
+    "sha256": "92f566440763f1d156bdc8257e4c04c2c36c0d47e69eb8f28c196ba1e2a79c1e",
+    "url": "https://raw.githubusercontent.com/ziglang/zig/0.13.0/lib/std/zig/Parse.zig"
+  },
+  "ParseExpr.cpp": {
+    "sha256": "387003fae2e5d5fb472f08ec5e22ab61b6bdc6bed10990e94c9d4c588113887b",
+    "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-19.1.7/clang/lib/Parse/ParseExpr.cpp"
+  },
+  "ast.py": {
+    "sha256": "287a92c9f6d2658b71e93c4cc3881cb14f2181e56b4b16a6046fbdcf80495ab9",
+    "url": "https://raw.githubusercontent.com/python/cpython/v3.13.2/Lib/ast.py"
+  },
+  "blocks.c": {
+    "sha256": "49cf77005874a516a30b5ab7ef22334e737c7e21cbe7e1b543451587afd0633a",
+    "url": "https://raw.githubusercontent.com/commonmark/cmark/0.31.1/src/blocks.c"
+  },
+  "fn.v": {
+    "sha256": "75f8b0c1900b24ae66113f6d243eab525b989d8967a1b4cb526aac36132be8c2",
+    "url": "https://raw.githubusercontent.com/vlang/v/0.4.8/vlib/v/parser/fn.v"
+  },
+  "lparser.c": {
+    "sha256": "bc3f7f5dbffd7f67228a455e8b280b2cfc36c6e604081687dc9ff923fcf1599e",
+    "url": "https://raw.githubusercontent.com/lua/lua/v5.4.7/lparser.c"
+  },
+  "parse.go": {
+    "sha256": "4d67edf780c8243047936c9a42d80af9bdb2d5fb6ad4b4d1dce5424897d35f56",
+    "url": "https://raw.githubusercontent.com/golang/go/go1.23.0/src/text/template/parse/parse.go"
+  },
+  "parse.y": {
+    "sha256": "f0e50ef768f38547e338515b196fc6c278c921f90e53dfd704139562c6232405",
+    "url": "https://raw.githubusercontent.com/ruby/ruby/v3_3_6/parse.y"
+  },
+  "parser.cr": {
+    "sha256": "67f4e3e2fa959d13948bb2391a18ac9cda593a2635dc871cd631b7e4b8c3e2f5",
+    "url": "https://raw.githubusercontent.com/crystal-lang/crystal/1.14.0/src/compiler/crystal/syntax/parser.cr"
+  },
+  "parser.go": {
+    "sha256": "169e88c00f8171bc1973f37ad66fa3f689bd2e5825e981614a618c89154e6802",
+    "url": "https://raw.githubusercontent.com/golang/go/go1.23.0/src/go/parser/parser.go"
+  },
+  "parser.nim": {
+    "sha256": "15b47751da0791bc233071041c2a611ccfee7b4add9cad5f12f4cbe59f4aa870",
+    "url": "https://raw.githubusercontent.com/nim-lang/Nim/v2.2.0/compiler/parser.nim"
+  },
+  "parser.ts": {
+    "sha256": "a1e877a72dad001208f52708207427f394c76f0a8532ddae2c190ac33f775f39",
+    "url": "https://raw.githubusercontent.com/microsoft/TypeScript/v5.8.3/src/compiler/parser.ts"
+  },
+  "python.gram": {
+    "sha256": "f33b6e201f800d15c66a37627b0da8f2b9f00d0623d633a3da0aefaaa21e0027",
+    "url": "https://raw.githubusercontent.com/python/cpython/v3.13.2/Grammar/python.gram"
+  },
+  "reader.c": {
+    "sha256": "c428a44b177391557bdf49177c1dc0216edf2a2bbe0e24ca2ef2725ef7f01e9d",
+    "url": "https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/reader.c"
+  },
+  "reader.scm": {
+    "sha256": "8c25386165bd4bc208cf8ff035ceecbb2f502872f8fcf28798e8d50740befcf1",
+    "url": "https://raw.githubusercontent.com/cisco/ChezScheme/v10.1.0/s/read.ss"
+  },
+  "scanner.c": {
+    "sha256": "bc3b30ceec0c696925e9703845874d7fafefb42bfbd3006dc4a02fc6d646f2d1",
+    "url": "https://raw.githubusercontent.com/yaml/libyaml/0.2.5/src/scanner.c"
+  },
+  "scanner.go": {
+    "sha256": "deb0550788328de9c0d37a5a7230e936307341cc9231cf2424f806841a4128b4",
+    "url": "https://raw.githubusercontent.com/golang/go/go1.23.0/src/go/scanner/scanner.go"
+  }
+}
