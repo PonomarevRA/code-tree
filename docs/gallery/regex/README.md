@@ -1,4 +1,4 @@
-[Все примеры](../README.md)
+[Все примеры](../README.ru.md) · [English](README.en.md)
 
 # Python и регулярные выражения · обратная ссылка
 
@@ -42,7 +42,7 @@ flowchart LR
 | `tag (backreference)` | `references` | `tag (capture)` | [route.py:5:40](src/route.py#L5) |
 | `route.py` | `contains` | `Regex` | [route.py:5:22](src/route.py#L5) |
 
-Без цели в графе осталось обращение `search` в `route.py:5:15` с пометкой `unresolved`.
+Обращение `search` в `route.py:5:15` осталось без цели в этом графе (`unresolved`).
 
 [Полный экспорт JSON](graph.json)
 

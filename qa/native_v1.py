@@ -75,6 +75,42 @@ class NativeV1(unittest.TestCase):
         self.edit({'a.py': source.replace('((self.leaf))','factory(self.leaf)')})
         self.check_calls([])
 
+    def test_python_module_calls(self):
+        """Bind import-time sites to the module, preserve order, and rebind after changes."""
+        caller = ('from startup import configure\n'
+                  'configure()\n'
+                  'if enabled:\n'
+                  '    configure()\n'
+                  'def entry(): return later()\n'
+                  'later()\n'
+                  'def later(): pass\n'
+                  'later()\n'
+                  'class Shell:\n'
+                  '    configure()\n'
+                  'deferred = lambda: configure()\n')
+        self.start({'main.py': caller, 'startup.py': 'def configure(): pass\n'}, '--semantic', '--segmented')
+
+        def call_facts(graph):
+            nodes = {node['id']: node for node in graph['nodes']}
+            self.assertEqual(sum(node['kind'] == 'module' and node['file'] == 'main.py'
+                                 for node in nodes.values()), 1)
+            return [(nodes[edge['source']]['name'], nodes[edge['target']]['name'], edge['line'])
+                    for edge in graph['links'] if edge['relation'] == 'calls']
+
+        first = invoke(kernel.CLI, 'export', self.current)
+        self.assertTrue(first['metadata']['pythonModuleCalls'])
+        self.assertEqual(first['metadata']['unresolved'], 1)
+        self.assertCountEqual(call_facts(first), [
+            ('main.py', 'configure', 2), ('main.py', 'configure', 4),
+            ('entry', 'later', 5), ('main.py', 'later', 8),
+        ])
+        self.edit({'startup.py': 'def missing(): pass\n'})
+        second = invoke(kernel.CLI, 'export', self.current)
+        self.assertEqual(second['metadata']['unresolved'], 3)
+        self.assertCountEqual(call_facts(second), [('entry', 'later', 5), ('main.py', 'later', 8)])
+        self.edit({'startup.py': 'def configure(): pass\n'})
+        self.assertEqual(invoke(kernel.CLI, 'export', self.current), first)
+
     def test_sql_modifiers(self):
         """Recover both relation and function, excluding the SQL syntax words."""
         sources = {'q.sql': 'SELECT * FROM ONLY (app.ref), LATERAL app.fetch();',

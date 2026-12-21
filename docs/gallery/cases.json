@@ -1,63 +1,147 @@
 {
   "python": {
     "title": "Python · два вызова через псевдоним",
-    "lesson": "Имя `clean` импортировано из `helpers.py` как псевдоним `normalize`. Оба места вызова находятся на одной строке. Второе сработает только при ложном значении первого результата. Метод `strip` остаётся без цели в этом наборе файлов."
+    "lesson": "Имя `clean` импортировано из `helpers.py` как псевдоним `normalize`. Оба места вызова находятся на одной строке. Второе сработает только при ложном значении первого результата. Метод `strip` остаётся без цели в этом наборе файлов.",
+    "en": {
+      "title": "Python · two calls through an alias",
+      "lesson": "The import renames `normalize` from `helpers.py` to `clean`. Both call sites are on the same line. Python evaluates the second call only if the first result is falsey. The declaration of `strip` is outside this sample."
+    }
   },
   "csharp": {
     "title": "C# · цикл и вложенное условие",
     "lesson": "Параметр `--structure=loops,branches` сохраняет вложенность от метода `Total` до `foreach` и его условия. Связь `contains` показывает структуру кода. Число проходов цикла по графу неизвестно.",
-    "flags": ["--structure=loops,branches"]
+    "flags": [
+      "--structure=loops,branches"
+    ],
+    "en": {
+      "title": "C# · a loop with a nested condition",
+      "lesson": "The `--structure=loops,branches` option keeps the nesting from `Total` to `foreach` and its condition. A `contains` edge represents syntax. The graph cannot determine the iteration count."
+    }
   },
   "typescript": {
     "title": "TypeScript · интерфейс и возможная реализация",
-    "lesson": "В строке 10 написан один вызов. `calls` ведёт к методу интерфейса `Channel`, а `dispatches_to` показывает возможную цель `Email.send`. Какой объект получит функция во время исполнения, по этому фрагменту определить нельзя."
+    "lesson": "В строке 10 написан один вызов. `calls` ведёт к методу интерфейса `Channel`, а `dispatches_to` показывает возможную цель `Email.send`. Какой объект получит функция во время исполнения, по этому фрагменту определить нельзя.",
+    "en": {
+      "title": "TypeScript · an interface and a dispatch candidate",
+      "lesson": "Line 10 has one call. The `calls` edge points to the interface method `Channel.send`, and `dispatches_to` points to the possible implementation `Email.send`. The concrete runtime receiver depends on the argument."
+    }
   },
   "java": {
     "title": "Java · чтение и запись поля",
-    "lesson": "В присваивании поле `value` встречается слева и справа. Поэтому от метода к полю идут связи и записи, и чтения. Второе чтение возникает в `return`."
+    "lesson": "В присваивании поле `value` встречается слева и справа. Поэтому от метода к полю идут связи и записи, и чтения. Второе чтение возникает в `return`.",
+    "en": {
+      "title": "Java · reading and writing one field",
+      "lesson": "The assignment uses `value` on both sides, so the method has both a write and a read edge to it. The return statement produces a second read."
+    }
   },
   "cpp": {
     "title": "C++ · метод временного объекта",
-    "lesson": "У временного объекта `Scanner{}` известен тип. Вызов из `run` связан с `Scanner.read`. Для произвольной фабрики с неизвестным возвращаемым типом такой вывод не гарантирован."
+    "lesson": "У временного объекта `Scanner{}` известен тип. Вызов из `run` связан с `Scanner.read`. Для произвольной фабрики с неизвестным возвращаемым типом такой вывод не гарантирован.",
+    "en": {
+      "title": "C++ · a call on a temporary object",
+      "lesson": "The temporary `Scanner{}` has a known type, so the call in `run` reaches `Scanner.read`. A factory with an unknown return type can leave its call unresolved."
+    }
   },
   "c": {
     "title": "C · подключение заголовка и вызов",
-    "lesson": "На уровне файлов `main.c` подключает `prices.h`. На уровне функций `quote` вызывает `gross`. В JSON заголовок проходит через общий обработчик заголовков `native-cpp`."
+    "lesson": "На уровне файлов `main.c` подключает `prices.h`. На уровне функций `quote` вызывает `gross`. В JSON заголовок проходит через общий обработчик заголовков `native-cpp`.",
+    "en": {
+      "title": "C · a header include and a call",
+      "lesson": "`main.c` includes `prices.h`, and `quote` calls `gross`. The export attributes the header to the shared `native-cpp` header analyzer."
+    }
   },
   "go": {
     "title": "Go · расширение встроенного анализа",
     "lesson": "Штатный анализатор находит вызов `token`. Расширение [go_rules.c](../../../sdk/go_rules.c) добавляет узел `Name` по соглашению об именах методов. `user-go-rules:parses` служит подсказкой для навигации. Исходный вызов сохраняется.",
     "plugin": "go_rules",
-    "compare": true
+    "compare": true,
+    "en": {
+      "title": "Go · extending the native analysis",
+      "lesson": "The native analyzer finds the call to `token`. The [Go extension](../../../sdk/go_rules.c) adds a `Name` node based on a naming convention. The `user-go-rules:parses` edge records an extra navigation hint, and the native call remains in the graph."
+    }
   },
   "luau": {
     "title": "Luau и Lua · переход между модулями Roblox",
-    "lesson": "Статический путь `script.Parent.Numbers` указывает на соседний модуль. Из функции `total` в файле Luau можно перейти к `Numbers.double` в файле Lua. Вычисляемый путь к модулю потребовал бы дополнительных данных."
+    "lesson": "Статический путь `script.Parent.Numbers` указывает на соседний модуль. Из функции `total` в файле Luau можно перейти к `Numbers.double` в файле Lua. Вычисляемый путь к модулю потребовал бы дополнительных данных.",
+    "en": {
+      "title": "Luau and Lua · a Roblox module dependency",
+      "lesson": "The literal path `script.Parent.Numbers` points to a neighboring module. From `total` in the Luau file, the graph reaches `Numbers.double` in the Lua file. A calculated module path needs additional evidence."
+    }
   },
   "bsl": {
     "title": "1С · вызов функции в модуле",
-    "lesson": "Внешняя точка входа `Итого` вызывает локальную функцию `Стоимость`. Обе функции определены в одном модуле. В примере сохранены кириллические имена и координаты исходника."
+    "lesson": "Внешняя точка входа `Итого` вызывает локальную функцию `Стоимость`. Обе функции определены в одном модуле. В примере сохранены кириллические имена и координаты исходника.",
+    "en": {
+      "title": "1C BSL · a call within a module",
+      "lesson": "The exported entry point `Итого` calls the local function `Стоимость`. Both are defined in the same module. The export retains the Cyrillic names and source coordinates."
+    }
   },
   "sql": {
     "title": "SQL · источник и получатель данных",
-    "lesson": "Узел `INSERT` читает таблицу `orders` и записывает результат в `totals`. Обе стрелки направлены от запроса к таблицам. Встроенная агрегатная функция `SUM` не имеет объявления в проекте."
+    "lesson": "Узел `INSERT` читает таблицу `orders` и записывает результат в `totals`. Обе стрелки направлены от запроса к таблицам. Встроенная агрегатная функция `SUM` не имеет объявления в проекте.",
+    "en": {
+      "title": "SQL · source and destination tables",
+      "lesson": "The `INSERT` node reads the `orders` table and writes to `totals`. Both edges point from the statement to a table. The built-in aggregate `SUM` has no declaration in the supplied files."
+    }
   },
   "solidity": {
     "title": "Solidity · изменение состояния и событие",
-    "lesson": "Метод `tick` читает и изменяет `count`, затем читает новое значение для события `Changed`. Показан встроенный разбор исходника. Внешний компилятор для этого примера не нужен."
+    "lesson": "Метод `tick` читает и изменяет `count`, затем читает новое значение для события `Changed`. Показан встроенный разбор исходника. Внешний компилятор для этого примера не нужен.",
+    "en": {
+      "title": "Solidity · state access and an event",
+      "lesson": "`tick` reads and writes `count` and then reads the new value for the `Changed` event. This example uses the built-in source analyzer and runs without Solidity build tools."
+    }
   },
   "rust": {
     "title": "Rust · прямой вызов",
-    "lesson": "Публичная функция `total` вызывает локальную `double`. Отсюда удобно начать проверку команд `callers` и `callees`. Для запроса берите поле `id` из текущего снимка."
+    "lesson": "Публичная функция `total` вызывает локальную `double`. Отсюда удобно начать проверку команд `callers` и `callees`. Для запроса берите поле `id` из текущего снимка.",
+    "en": {
+      "title": "Rust · a direct call",
+      "lesson": "The public function `total` calls the local function `double`. To try `callers` or `callees`, use the node ID from the current export."
+    }
   },
   "regex": {
     "title": "Python и регулярные выражения · обратная ссылка",
-    "lesson": "В строке шаблона есть группа `tag` и ссылка на неё. Связь `references` указывает от ссылки к захватывающей группе. В этом экспорте регулярное выражение привязано к модулю. Вызов внешнего `search` остаётся без локальной цели."
+    "lesson": "В строке шаблона есть группа `tag` и ссылка на неё. Связь `references` указывает от ссылки к захватывающей группе. В этом экспорте регулярное выражение привязано к модулю. Вызов внешнего `search` остаётся без локальной цели.",
+    "en": {
+      "title": "Regex in Python · a backreference",
+      "lesson": "The pattern declares a named group `tag` and refers to it later. The `references` edge points from the backreference to the capture. The pattern belongs to the module in this export, and the external `search` call has no local target."
+    }
   },
   "steps": {
     "title": "Свой язык · задачи в двух файлах",
     "lesson": "Обработчик [steps.c](../../../sdk/steps.c) объявляет задачи и передаёт ядру имена вызываемых задач. Цели находятся в другом файле. Хотя включён `--infer`, суффиксом управляет `user-steps`. [Инструкция по созданию расширения](../../extension-tutorial.md).",
     "plugin": "steps",
-    "flags": ["--infer"]
+    "flags": [
+      "--infer"
+    ],
+    "en": {
+      "title": "Steps · a custom language across two files",
+      "lesson": "The [Steps analyzer](../../../sdk/steps.c) declares tasks and passes their reference names to the engine. Targets are in a second file. The registered `user-steps` provider owns the extension even when `--infer` is enabled. [Extension tutorial](../../extension-tutorial.md)."
+    }
+  },
+  "python-startup": {
+    "title": "Python · вызов при загрузке модуля",
+    "lesson": "После импорта строка `configure()` исполняется при загрузке модуля. С `--semantic` граф связывает `app.py` с `configure` и отдельно сохраняет вызов из `start`. Оба ребра указывают на объявление в `settings.py`.",
+    "en": {
+      "title": "Python · a call during module initialization",
+      "lesson": "After the import, `configure()` runs during module initialization. In `--semantic` mode, the graph connects `app.py` to `configure` and records the separate call inside `start`. Both edges point to the declaration in `settings.py`."
+    }
+  },
+  "csharp-overloads": {
+    "title": "C# · выбор двух перегрузок",
+    "lesson": "Вызовы `Format(\"daily\")` и `Format(42)` имеют одно имя и разные типы аргументов. Граф сохраняет два разных ребра с отдельными координатами.",
+    "en": {
+      "title": "C# · resolving two overloads",
+      "lesson": "`Format(\"daily\")` and `Format(42)` share a name and use different argument types. The graph records separate targets and source locations for the two calls."
+    }
+  },
+  "embedded-sql": {
+    "title": "SQL внутри Python · запрос в строке",
+    "lesson": "Статическая строка `SELECT` становится вложенным SQL-фрагментом. Граф показывает таблицу `catalog` и связывает запрос с кодом Python. В примере анализатор читает только текст.",
+    "en": {
+      "title": "SQL in Python · a query in a string",
+      "lesson": "The static `SELECT` string becomes an embedded SQL fragment. The graph shows the `catalog` table and links the query to its Python host. The analyzer reads the source text without executing the query."
+    }
   }
 }

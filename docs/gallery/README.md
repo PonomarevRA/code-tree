@@ -1,45 +1,43 @@
-# Как Code Tree превращает исходники в граф
+[Русский](README.ru.md)
 
-Выберите пример. На каждой странице есть исходный код, схема Mermaid, таблица связей со ссылками на строки, полный JSON и команды для повторения. Схемы строятся из экспорта CLI. Для первого знакомства откройте [Python](python/README.md), затем [TypeScript](typescript/README.md).
+# Code Tree graph gallery
 
-| Язык | Что видно на схеме |
-|---|---|
-| [Python](python/README.md) | Два вызова через импортированный псевдоним и внешнее обращение без найденной цели |
-| [Rust](rust/README.md) | Прямой вызов локальной функции |
-| [1С, BSL](bsl/README.md) | Вызов из экспортной функции, кириллица и координаты |
-| [Luau и Lua](luau/README.md) | Связь двух файлов через `require(script.Parent.Numbers)` |
-| [C](c/README.md) | Зависимость от заголовка и вызов объявленной в нём функции |
-| [C++](cpp/README.md) | Вызов на временном объекте |
-| [C#](csharp/README.md) | Структура метода, цикла и вложенного условия |
-| [TypeScript](typescript/README.md) | Интерфейс, реализация и возможная цель вызова |
-| [Java](java/README.md) | Чтение и запись одного поля |
-| [SQL](sql/README.md) | Чтение из одной таблицы и запись в другую |
-| [Solidity](solidity/README.md) | Состояние контракта и событие |
-| [Regex внутри Python](regex/README.md) | Захватывающая группа и обратная ссылка |
-| [Go до и после расширения](go/README.md) | Штатная связь и дополнительная подсказка расширения |
-| [Свой язык Steps](steps/README.md) | Новый обработчик и связывание задач между файлами |
+Each example includes source code, a Mermaid diagram, edge locations, the full JSON export, and commands to reproduce it. Start with [two C# overloads](csharp-overloads/README.en.md) or [a Python module startup call](python-startup/README.en.md).
 
-## Как читать схему
+| Language and use case | Source example | What to look for in the graph |
+|---|---|---|
+| [Python](python/README.en.md) | `clean(value) or clean("draft")` | Two `calls` edges from `title` to the same imported `normalize`, at distinct columns. |
+| [Python · module startup](python-startup/README.en.md) | `configure()` | Both `app.py` and `start` have a call to `configure` in `settings.py`. |
+| [C# · overloads](csharp-overloads/README.en.md) | `Format("daily") + Format(42)` | `Run` calls `Format(string)` and `Format(int)` at separate call sites. |
+| [C# · control flow](csharp/README.en.md) | `foreach` containing `if` | `Total → foreach → if` through `contains` edges. |
+| [TypeScript](typescript/README.en.md) | `channel.send(message)` | `calls` reaches `Channel.send`. `dispatches_to` records `Email.send` as a candidate. |
+| [Java](java/README.en.md) | `value = value + 1` | `increment` has both `reads_field` and `writes_field` edges to `value`. |
+| [C](c/README.en.md) | `#include "prices.h"` | `main.c` includes `prices.h`, and `quote` calls `gross`. |
+| [C++](cpp/README.en.md) | `Scanner{}.read()` | `run` calls `Scanner.read` on a temporary with a known type. |
+| [Go · extension](go/README.en.md) | `parseName` with `go_rules` | The native call to `token` stays in the graph. The extension adds a separate edge to `Name`. |
+| [Rust](rust/README.en.md) | `double(value)` | `total` calls the local function `double`. |
+| [Luau and Lua](luau/README.en.md) | `require(script.Parent.Numbers)` | `total` in Luau calls `Numbers.double` in the neighboring Lua file. |
+| [1C BSL](bsl/README.en.md) | `Стоимость(Цена, 2)` | The exported function `Итого` calls the local function `Стоимость`. |
+| [SQL](sql/README.en.md) | `INSERT INTO totals … FROM orders` | The statement reads `orders` and writes `totals`. |
+| [SQL in Python](embedded-sql/README.en.md) | `db.execute("SELECT sku FROM catalog")` | `catalog.py` contains an SQL fragment with a `SELECT` node and a `catalog` table node. |
+| [Regex in Python](regex/README.en.md) | `(?P<tag>[A-Z]+)-(?P=tag)` | The `references` edge connects the backreference to the named capture. |
+| [Solidity](solidity/README.en.md) | `emit Changed(count)` | `tick` reads and writes `count` and emits `Changed`. |
+| [Custom language · Steps](steps/README.en.md) | `build` calls `compile` and `publish` | The plugin resolves both task calls across source files. |
 
-Вершина содержит имя или сигнатуру, вид объявления и файл со строкой. Стрелка направлена от источника связи к цели. Например, `INSERT → reads → orders` означает, что запрос читает таблицу. `calls` обозначает статически найденный вызов, `dispatches_to` — возможную реализацию, `contains` — вложенность. Граф не определяет порядок исполнения.
+## How to read the edges
 
-Code Tree хранит отдельную связь для каждого места вызова. Метка `×2` объединяет два ребра только на схеме. Каждое остаётся в таблице и JSON. На рисунке скрыты только изолированные служебные вершины `module`. Для просмотра без поддержки Mermaid используйте таблицу.
+`calls` shows the static call target, `dispatches_to` a possible implementation, and `contains` syntax nesting. An arrow points from source to target. A label such as `×2` groups edges in the diagram. The table and JSON retain each site separately. The diagram hides isolated `module` nodes.
 
-В экспорте найдите объект `links[]` и сопоставьте `source` и `target` с `nodes[].id` этого снимка. У связи `line` и `column` указывают место обращения в файле источника. У вершины те же поля указывают объявление. Нумерация с единицы, столбцы измеряются в единицах UTF-16. Если цель неизвестна, запись остаётся в `unresolved` исходной вершины. Причину уточняйте по `reason`.
+Match `links[].source` and `links[].target` to `nodes[].id` in the same snapshot. The edge location points to the use site, and the node location points to the declaration. Coordinates are one-based, and columns count UTF-16 code units. An unknown target appears in the source node’s `unresolved` list.
 
-## Проверка и пополнение
+## Verify or add an example
 
-Из корня проекта запустите `make check-gallery`. Команда собирает CLI и примеры расширений, создаёт временные снимки и сверяет документы и экспорты. Она не обновляет эталоны. Для чтения готовых страниц сборка не нужна.
-
-Для нового примера добавьте каталог `docs/gallery/<имя>/src`, короткое объяснение в [cases.json](cases.json) и ссылку в таблицу выше. В `flags` можно указать дополнительные параметры, в `plugin` — имя собранного примера из `LANGUAGE_EXAMPLES` в `api.mk` без `.so`. При `compare: true` сохраняются обе версии графа. Работайте только с доверенными нативными модулями.
+Run `make check-gallery` from the repository root. For a new example, add source under `docs/gallery/<name>/src`, English and Russian descriptions in [cases.json](cases.json), and one row in each gallery index. Set `flags` for extra options. If `compare` is true, the gallery keeps the native graph and the graph with the trusted `plugin` from `LANGUAGE_EXAMPLES` in `api.mk`.
 
 ~~~sh
 make update-gallery
-git status --short docs/gallery
 git diff -- docs/gallery
 make check-gallery
 ~~~
 
-Просмотрите также новые файлы, которые ещё не включены в diff. Сверьте по исходникам ожидаемые и лишние связи. Генератор [qa/gallery.py](../../qa/gallery.py) перезаписывает страницы отдельных примеров и их JSON. Пояснения редактируйте в `cases.json`.
-
-[Как написать расширение](../extension-tutorial.md) · [Инструкция для агента](../extension-agents.md) · [Контракт C API](../language-plugins.md)
+[Extension tutorial](../extension-tutorial.md) · [C API contract](../language-plugins.md)

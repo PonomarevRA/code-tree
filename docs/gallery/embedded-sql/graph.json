@@ -1,0 +1,112 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "c55c480b8519526b",
+    "nodes": 5,
+    "edges": 3,
+    "unresolved": 1,
+    "providers": {
+      "native-python": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": [],
+    "pythonModuleCalls": true
+  },
+  "nodes": [
+    {
+      "id": "catalog.py:1:5",
+      "file": "catalog.py",
+      "line": 1,
+      "column": 5,
+      "name": "load_catalog",
+      "kind": "function",
+      "signature": "load_catalog()",
+      "provider": "native-python",
+      "unresolved": [
+        {
+          "line": 2,
+          "column": 15,
+          "name": "execute",
+          "reason": "unresolved"
+        }
+      ]
+    },
+    {
+      "id": "catalog.py:2:23",
+      "file": "catalog.py",
+      "line": 2,
+      "column": 23,
+      "name": "sql",
+      "kind": "embedded:sql",
+      "signature": "sql",
+      "provider": "native-python"
+    },
+    {
+      "id": "catalog.py:2:24",
+      "file": "catalog.py",
+      "line": 2,
+      "column": 24,
+      "name": "SELECT",
+      "kind": "embedded:sql:statement",
+      "signature": "SELECT",
+      "provider": "native-python"
+    },
+    {
+      "id": "catalog.py:2:40",
+      "file": "catalog.py",
+      "line": 2,
+      "column": 40,
+      "name": "catalog",
+      "kind": "embedded:sql:table",
+      "signature": "catalog",
+      "provider": "native-python"
+    },
+    {
+      "id": "catalog.py:1:6",
+      "file": "catalog.py",
+      "line": 1,
+      "column": 6,
+      "name": "catalog.py",
+      "kind": "module",
+      "signature": "catalog.py",
+      "provider": "native-python"
+    }
+  ],
+  "links": [
+    {
+      "source": "catalog.py:2:23",
+      "target": "catalog.py:2:24",
+      "relation": "contains",
+      "evidence": "native-python",
+      "line": 2,
+      "column": 24,
+      "name": "SELECT",
+      "reason": "contains"
+    },
+    {
+      "source": "catalog.py:2:23",
+      "target": "catalog.py:2:40",
+      "relation": "contains",
+      "evidence": "native-python",
+      "line": 2,
+      "column": 40,
+      "name": "catalog",
+      "reason": "contains"
+    },
+    {
+      "source": "catalog.py:1:6",
+      "target": "catalog.py:2:23",
+      "relation": "contains",
+      "evidence": "native-python",
+      "line": 2,
+      "column": 23,
+      "name": "sql",
+      "reason": "contains"
+    }
+  ]
+}

@@ -49,6 +49,7 @@ std::string metadata(const Files& files,const Options& options,Counts counts) {
         out<<quote(options.defines[i]);
     }
     out<<']';
+    if (options.semantic && providers.contains("native-python")) out<<','<<python_module_calls_fact;
     if (options.structure) {
         out<<R"(,"structure":true)";
         if (options.structure!=CT_BLOCK_ALL) out<<R"(,"structureBlocks":)"<<options.structure;

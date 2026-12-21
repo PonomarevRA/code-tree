@@ -1,5 +1,7 @@
 # Analyzers and SDK
 
+[Graph examples](../gallery/README.md) include source, exact edges and reusable commands.
+
 [Home](Home.md) · [Русский](Analyzers-RU.md)
 
 See the [language compatibility matrix](../language-support.md) for native graph facts and optional Tree-sitter packs. Choose the smallest analysis mode that answers your question.

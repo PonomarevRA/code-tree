@@ -41,7 +41,9 @@ struct AssemblyScope {
 };
 using AssemblyLookup=std::function<AssemblyScope(std::string_view)>;
 std::unique_ptr<Resolver> cs_resolver(TypeLookup external={},AssemblyLookup assembly={});
-Facts scan_python(const File& file);
+// The semantic pipeline owns a file module to receive import-time calls.
+inline constexpr std::string_view python_module_calls_fact = R"("pythonModuleCalls":true)";
+Facts scan_python(const File& file,bool moduleCalls=false);
 std::unique_ptr<Resolver> py_resolver();
 bool shell_template(std::string_view path, std::string_view source);
 Facts scan_shell(const File& file);

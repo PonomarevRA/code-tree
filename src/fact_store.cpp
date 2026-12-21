@@ -228,6 +228,12 @@ void load_cache(Options& options,Spool& spool,CacheUse use) {
     if (body.size()<8) throw std::runtime_error("short fact cache");
     Reader data{body.substr(0,body.size()-8)},footer{body.substr(body.size()-8)};
     index_mode::read(data,options,spool,use);
+    // Old semantic Python indexes do not contain module call sites. A delta
+    // cannot recover those source bytes from the cached declarations.
+    auto metadata=spool.graph->metadata();
+    if (use==CacheUse::update && options.semantic && metadata.find(R"("native-python":{)")!=Text::npos &&
+        metadata.find(python_module_calls_fact)==Text::npos)
+        throw std::invalid_argument("Python module call facts changed, rebuild the index");
     auto expectedGraph=get64(data);
     GraphCheck graphCheck(spool.graph->range());
     options.defines=read_keys(data);

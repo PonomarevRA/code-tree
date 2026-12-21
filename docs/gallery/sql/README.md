@@ -1,4 +1,4 @@
-[Все примеры](../README.md)
+[Все примеры](../README.ru.md) · [English](README.en.md)
 
 # SQL · источник и получатель данных
 
@@ -30,7 +30,7 @@ flowchart LR
 | `INSERT` | `writes` | `totals` | [report.sql:4:13](src/report.sql#L4) |
 | `INSERT` | `reads` | `orders` | [report.sql:5:25](src/report.sql#L5) |
 
-Без цели в графе осталось обращение `SUM` в `report.sql:5:8` с пометкой `unresolved`.
+Обращение `SUM` в `report.sql:5:8` осталось без цели в этом графе (`unresolved`).
 
 [Полный экспорт JSON](graph.json)
 

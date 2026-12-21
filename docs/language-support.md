@@ -2,6 +2,8 @@
 
 [README in English](../README.md#language-support) · [README на русском](../README.ru.md#поддержка-языков) · [Analyzer modes](wiki/Analyzers.md) · [Analyzer modes in Russian](wiki/Analyzers-RU.md)
 
+[English graph gallery](gallery/README.md) · [Галерея графов на русском](gallery/README.ru.md) · [Python module calls](gallery/python-startup/README.en.md) · [Вызовы из Python-модуля](gallery/python-startup/README.md)
+
 ## Compatibility / Совместимость
 
 | Layer / Уровень | Version or mode / Версия или режим |

@@ -13,6 +13,23 @@ LANGUAGES = {'.py': 'python', '.cs': 'csharp', '.cpp': 'cpp', '.c': 'c', '.h': '
              '.ts': 'typescript', '.java': 'java', '.go': 'go', '.rs': 'rust',
              '.lua': 'lua', '.luau': 'lua', '.bsl': 'bsl', '.sql': 'sql', '.sol': 'solidity'}
 
+TEXT = {
+    'en': {
+        'all': '[All examples](../README.md) · [Русский](README.md)',
+        'columns': '| Source | Relation | Target | Source location |',
+        'unresolved': '`{name}` at `{location}` has no target in this graph (`{reason}`).',
+        'graph': 'Graph', 'native': 'Native analysis', 'extended': 'With the extension',
+        'export': 'Full JSON export', 'reproduce': 'Reproduce from the Code Tree root',
+    },
+    'ru': {
+        'all': '[Все примеры](../README.ru.md) · [English](README.en.md)',
+        'columns': '| Откуда | Связь | Куда | Место в исходнике |',
+        'unresolved': 'Обращение `{name}` в `{location}` осталось без цели в этом графе (`{reason}`).',
+        'graph': 'Граф', 'native': 'Встроенный анализ', 'extended': 'С расширением',
+        'export': 'Полный экспорт JSON', 'reproduce': 'Повторить из корня Code Tree',
+    },
+}
+
 
 def flags(case, plugins, extended):
     """Use the same build profile in the runnable command and the checked export."""
@@ -65,10 +82,10 @@ def diagram(graph):
     return [*lines, '~~~', '']
 
 
-def sites(graph):
+def sites(graph, text):
     """List every concrete site, linking to one-based source locations."""
     nodes = {node['id']: node for node in graph['nodes']}
-    lines = ['| Откуда | Связь | Куда | Место в исходнике |', '|---|---|---|---|']
+    lines = [text['columns'], '|---|---|---|---|']
     for edge in graph['links']:
         src = nodes[edge['source']]
         dst = nodes[edge['target']]
@@ -79,15 +96,16 @@ def sites(graph):
     lines.append('')
     for node in graph['nodes']:
         for ref in node.get('unresolved', []):
-            lines.extend([f'Без цели в графе осталось обращение `{ref["name"]}` '
-                          f'в `{node["file"]}:{ref["line"]}:{ref["column"]}` '
-                          f'с пометкой `{ref["reason"]}`.', ''])
+            location = f'{node["file"]}:{ref["line"]}:{ref["column"]}'
+            lines.extend([text['unresolved'].format(name=ref['name'], location=location, reason=ref['reason']), ''])
     return lines
 
 
-def page(folder, case, graphs):
-    """Render source, queryable graph and exact CLI reproduction together."""
-    lines = ['[Все примеры](../README.md)', '', '# ' + case['title'], '', case['lesson'], '']
+def page(folder, case, graphs, language):
+    """Render both locales from the same source and verified graph."""
+    text = TEXT[language]
+    description = case['en'] if language == 'en' else case
+    lines = [text['all'], '', '# ' + description['title'], '', description['lesson'], '']
     commands = ['make all language-examples' if 'plugin' in case else 'make all',
                 'work=$(mktemp -d)']
     for source in sorted((folder / 'src').iterdir()):
@@ -96,16 +114,16 @@ def page(folder, case, graphs):
                       source.read_text(encoding='utf-8').rstrip('\n'), '~~~', ''])
     for filename, graph in graphs.items():
         extended = filename == 'graph.json'
-        heading = 'Граф'
+        heading = text['graph']
         if case.get('compare'):
-            heading = 'С расширением' if extended else 'Встроенный анализ'
-        lines.extend(['## ' + heading, '', *diagram(graph), *sites(graph),
-                      f'[Полный экспорт JSON]({filename})', ''])
+            heading = text['extended'] if extended else text['native']
+        lines.extend(['## ' + heading, '', *diagram(graph), *sites(graph, text),
+                      f'[{text["export"]}]({filename})', ''])
         options = ' '.join(flags(case, Path('out/native/plugins'), extended))
         dest = '"$work/' + Path(filename).stem + '"'
         commands.extend([f'out/native/code-tree build docs/gallery/{folder.name}/src {dest} {options}',
                          f'out/native/code-tree verify {dest}', f'out/native/code-tree export {dest}'])
-    lines.extend(['## Повторить из корня Code Tree', '', '~~~sh', *commands, '~~~', ''])
+    lines.extend(['## ' + text['reproduce'], '', '~~~sh', *commands, '~~~', ''])
     return '\n'.join(lines)
 
 
@@ -123,7 +141,8 @@ def outputs(cli, plugins):
         graphs['graph.json'] = build(cli, folder / 'src', flags(case, plugins, True))
         for filename, graph in graphs.items():
             result[folder / filename] = json.dumps(graph, ensure_ascii=False, indent=2) + '\n'
-        result[folder / 'README.md'] = page(folder, case, graphs)
+        result[folder / 'README.md'] = page(folder, case, graphs, 'ru')
+        result[folder / 'README.en.md'] = page(folder, case, graphs, 'en')
     return result
 
 

@@ -14,7 +14,8 @@
       }
     },
     "semantic": true,
-    "defines": []
+    "defines": [],
+    "pythonModuleCalls": true
   },
   "nodes": [
     {

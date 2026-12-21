@@ -1,4 +1,4 @@
-[Все примеры](../README.md)
+[Все примеры](../README.ru.md) · [English](README.en.md)
 
 # Python · два вызова через псевдоним
 
@@ -35,7 +35,7 @@ flowchart LR
 | `title` | `calls` | `normalize` | [app.py:5:12](src/app.py#L5) |
 | `title` | `calls` | `normalize` | [app.py:5:28](src/app.py#L5) |
 
-Без цели в графе осталось обращение `strip` в `helpers.py:2:18` с пометкой `unresolved`.
+Обращение `strip` в `helpers.py:2:18` осталось без цели в этом графе (`unresolved`).
 
 [Полный экспорт JSON](graph.json)
 

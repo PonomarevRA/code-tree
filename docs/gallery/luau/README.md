@@ -1,4 +1,4 @@
-[Все примеры](../README.md)
+[Все примеры](../README.ru.md) · [English](README.en.md)
 
 # Luau и Lua · переход между модулями Roblox
 

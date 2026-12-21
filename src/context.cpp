@@ -234,7 +234,7 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
         for (auto& name:symbols)
             if (auto pos=name.find('=');pos!=std::string::npos) name.resize(pos);
         facts=scan_csharp(file,symbols,methods,true);
-    } else if (language=="native-python") facts=scan_python(file);
+    } else if (language=="native-python") facts=scan_python(file,true);
     else if (language=="native-c" || language=="native-cpp") {
         // A sketch implies Arduino presence. An explicit build definition
         // supplies the real version for sketches with numeric version guards.

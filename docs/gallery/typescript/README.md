@@ -1,4 +1,4 @@
-[Все примеры](../README.md)
+[Все примеры](../README.ru.md) · [English](README.en.md)
 
 # TypeScript · интерфейс и возможная реализация
 

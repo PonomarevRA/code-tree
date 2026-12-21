@@ -141,7 +141,8 @@ static Id resolveImport(const Binding& b, const Call& call, const Modules& modul
 
 // Freeze only local decisions and import lookups while token views are valid.
 // Import candidates are resolved after the last file, independent of input order.
-static void freeze(const Call& call, Writer& out, std::unordered_set<std::string>& dependencies, size_t& budget) {
+static void freeze(const Call& call,const Graph& local,Writer& out,
+                   std::unordered_set<std::string>& dependencies,size_t& budget) {
     auto binding=call.scope->lookup(call.base);
     auto& token=call.name;
     out.number(call.scope->node);
@@ -156,7 +157,13 @@ static void freeze(const Call& call, Writer& out, std::unordered_set<std::string
             receiver=true;
         }
     } else if (binding && binding->after<=Position{token.line,token.column}) {
-        if (binding->kind==Binding::function && call.attrs.empty()) target=binding->node;
+        if (binding->kind==Binding::function && call.attrs.empty()) {
+            const auto& declaration=local.nodes[binding->node];
+            // Module statements execute in source order. A function body can
+            // instead look up a global defined after the function declaration.
+            if (call.scope->parent || Position{declaration.line,declaration.column}<Position{token.line,token.column})
+                target=binding->node;
+        }
         else if (binding->kind==Binding::receiver && call.attrs.size()==1) {
             target=binding->owner->method(call.attrs.front());
             receiver=true;
@@ -195,6 +202,7 @@ class Collector {
     std::vector<Call>& calls;
     Scope* root;
     std::string package;
+    bool moduleCalls;
     enum class Decorator { none, unknown, context, asyncContext };
     Decorator decorator = Decorator::none;
 
@@ -455,7 +463,7 @@ class Collector {
     // A bare identifier or attribute immediately before '(' starts a call.
     // Expressions such as factory().run() retain the outer site as unresolved.
     void scanCalls(Scope& scope, Tokens ts) {
-        if (scope.node == missing || scope.inClass) return;
+        if (scope.inClass || (scope.node==missing && !moduleCalls)) return;
         static constexpr Text keywords[] = {"if","elif","else","return","yield","from","in","is","not",
             "and","or","for","with","as","except","assert","raise","while","await","del","class"};
         for (size_t i = 0; i + 1 < ts.size(); ++i) {
@@ -563,9 +571,10 @@ class Collector {
 
 public:
     Collector(const File& source, Graph& result, std::deque<Scope>& arena,
-              std::vector<Call>& sites, std::string module)
+              std::vector<Call>& sites, std::string module,bool captureModuleCalls)
         : file(source), graph(result), scopes(arena), calls(sites),
-          root(&scopes.emplace_back(Scope{nullptr, missing, false})), package(std::move(module)) {
+          root(&scopes.emplace_back(Scope{nullptr, missing, false})), package(std::move(module)),
+          moduleCalls(captureModuleCalls) {
         if (!source.path.ends_with("/__init__.py")) {
             auto dot = package.rfind('.');
             package.resize(dot == std::string::npos ? 0 : dot);
@@ -596,7 +605,7 @@ public:
 };
 
 // Collect module-visible names, including those which shadow an imported function.
-static Facts scan(const File& file) {
+static Facts scan(const File& file,bool moduleCalls) {
     Facts facts;
     Graph local;
     std::deque<Scope> scopes;
@@ -604,7 +613,7 @@ static Facts scan(const File& file) {
     auto key=moduleName(file.path);
     if (!key.empty()) facts.provides.push_back("py:"+key);
     try {
-        auto root=Collector(file,local,scopes,calls,key).read();
+        auto root=Collector(file,local,scopes,calls,key,moduleCalls).read();
         Writer names,refs;
         names.number(root->wildcard);
         std::vector<Text> sorted;
@@ -618,7 +627,7 @@ static Facts scan(const File& file) {
         std::unordered_set<std::string> prefixes;
         size_t budget=32*1024*1024;
         for (auto& call:calls) {
-            freeze(call,refs,prefixes,budget);
+            freeze(call,local,refs,prefixes,budget);
             if (refs.data.size()>budget) throw InvalidSource{};
         }
         facts.requires_keys.assign(prefixes.begin(),prefixes.end());
@@ -679,6 +688,13 @@ public:
         Reader input{file.references};
         while (!input.empty()) {
             Id source=input.number();
+            if (source==missing) {
+                // The semantic pass appends the existing module vertex after all
+                // declarations, keeping their local ordinals intact.
+                if (file.nodes.empty() || file.nodes.back().kind!="module")
+                    throw std::runtime_error("missing Python module call owner");
+                source=static_cast<Id>(file.nodes.size()-1);
+            }
             Site site{input.number(),input.number(),std::string(input.text()),"bound"};
             Id mode=input.number();
             Id target=missing;
@@ -700,7 +716,7 @@ public:
 };
 }
 
-ct::Facts ct::scan_python(const File& file) { return py::scan(file); }
+ct::Facts ct::scan_python(const File& file,bool moduleCalls) { return py::scan(file,moduleCalls); }
 std::unique_ptr<ct::Resolver> ct::py_resolver() { return std::make_unique<py::PythonResolver>(); }
 
 // Retain the original library entry point for callers supplying an in-memory batch.

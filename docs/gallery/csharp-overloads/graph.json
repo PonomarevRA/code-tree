@@ -1,0 +1,93 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "334e47d3ba736fd3",
+    "nodes": 5,
+    "edges": 2,
+    "unresolved": 0,
+    "providers": {
+      "native-csharp": {
+        "files": 1,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": []
+  },
+  "nodes": [
+    {
+      "id": "Report.cs:1:7",
+      "file": "Report.cs",
+      "line": 1,
+      "column": 7,
+      "name": "Report",
+      "kind": "class",
+      "signature": "Report",
+      "provider": "native-csharp"
+    },
+    {
+      "id": "Report.cs:3:19",
+      "file": "Report.cs",
+      "line": 3,
+      "column": 19,
+      "name": "Format",
+      "kind": "method",
+      "signature": "Report.Format(string)",
+      "provider": "native-csharp"
+    },
+    {
+      "id": "Report.cs:4:19",
+      "file": "Report.cs",
+      "line": 4,
+      "column": 19,
+      "name": "Format",
+      "kind": "method",
+      "signature": "Report.Format(int)",
+      "provider": "native-csharp"
+    },
+    {
+      "id": "Report.cs:6:19",
+      "file": "Report.cs",
+      "line": 6,
+      "column": 19,
+      "name": "Run",
+      "kind": "method",
+      "signature": "Report.Run()",
+      "provider": "native-csharp"
+    },
+    {
+      "id": "Report.cs:1:8",
+      "file": "Report.cs",
+      "line": 1,
+      "column": 8,
+      "name": "Report.cs",
+      "kind": "module",
+      "signature": "Report.cs",
+      "provider": "native-csharp"
+    }
+  ],
+  "links": [
+    {
+      "source": "Report.cs:6:19",
+      "target": "Report.cs:3:19",
+      "relation": "calls",
+      "evidence": "native-csharp",
+      "line": 8,
+      "column": 16,
+      "name": "Format",
+      "reason": "native-candidate"
+    },
+    {
+      "source": "Report.cs:6:19",
+      "target": "Report.cs:4:19",
+      "relation": "calls",
+      "evidence": "native-csharp",
+      "line": 8,
+      "column": 34,
+      "name": "Format",
+      "reason": "native-candidate"
+    }
+  ]
+}

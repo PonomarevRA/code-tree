@@ -1,0 +1,84 @@
+{
+  "directed": true,
+  "multigraph": true,
+  "metadata": {
+    "format": "CTG1",
+    "manifestFnv64": "916f2f398f209ed6",
+    "nodes": 4,
+    "edges": 2,
+    "unresolved": 0,
+    "providers": {
+      "native-python": {
+        "files": 2,
+        "errors": 0
+      }
+    },
+    "semantic": true,
+    "defines": [],
+    "pythonModuleCalls": true
+  },
+  "nodes": [
+    {
+      "id": "app.py:6:5",
+      "file": "app.py",
+      "line": 6,
+      "column": 5,
+      "name": "start",
+      "kind": "function",
+      "signature": "start()",
+      "provider": "native-python"
+    },
+    {
+      "id": "app.py:1:1",
+      "file": "app.py",
+      "line": 1,
+      "column": 1,
+      "name": "app.py",
+      "kind": "module",
+      "signature": "app.py",
+      "provider": "native-python"
+    },
+    {
+      "id": "settings.py:1:5",
+      "file": "settings.py",
+      "line": 1,
+      "column": 5,
+      "name": "configure",
+      "kind": "function",
+      "signature": "configure()",
+      "provider": "native-python"
+    },
+    {
+      "id": "settings.py:1:6",
+      "file": "settings.py",
+      "line": 1,
+      "column": 6,
+      "name": "settings.py",
+      "kind": "module",
+      "signature": "settings.py",
+      "provider": "native-python"
+    }
+  ],
+  "links": [
+    {
+      "source": "app.py:6:5",
+      "target": "settings.py:1:5",
+      "relation": "calls",
+      "evidence": "native-python",
+      "line": 7,
+      "column": 12,
+      "name": "configure",
+      "reason": "bound"
+    },
+    {
+      "source": "app.py:1:1",
+      "target": "settings.py:1:5",
+      "relation": "calls",
+      "evidence": "native-python",
+      "line": 3,
+      "column": 1,
+      "name": "configure",
+      "reason": "bound"
+    }
+  ]
+}
