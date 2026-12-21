@@ -8,6 +8,8 @@ struct Project {
     std::string provider;
     std::vector<std::string> defines, includes, sources, references;
     std::vector<std::pair<std::string,std::string>> aliases;
+    std::string assembly={};
+    bool assemblyUncertain=false;
 };
 std::string project_provider(std::string_view path);
 Project scan_project(const File& file);

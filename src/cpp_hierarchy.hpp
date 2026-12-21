@@ -1,5 +1,7 @@
 #pragma once
 #include "extra_lexer.hpp"
+#include "cpp_macro_index.hpp"
+#include "preprocess.hpp"
 #include <stdexcept>
 #include <unordered_map>
 
@@ -10,31 +12,64 @@ class CppHierarchy {
     static constexpr Id absent=UINT32_MAX;
     struct Type {
         Id id;
-        String parent;
-        bool sealed;
+        String parent,wrapper,path;
+        Id line;
+        bool sealed,localWrapper;
+        // Binding starts after all file facts are added and runs on one thread.
+        mutable MacroForm proof=MacroForm::unknown;
     };
     struct Slot {
         String owner,shape;
         Id minimum,maximum,prototype;
         bool polymorphic,final;
     };
-    std::unordered_map<String,Type> types;
+    using Types=std::unordered_map<String,Type>;
+    Types types;
     std::unordered_map<String,std::vector<Slot>> methods;
+    CppMacroIndex macros;
 
-    // Duplicate classes, cycles, a final base or an unseen ancestor make
-    // this chain insufficient evidence for dynamic targets.
-    const Type* find(const String& owner) const {
+    // Duplicate types and an unknown nearest base are insufficient evidence.
+    const Types::value_type* find(const String& owner) const {
         auto it=types.find(owner);
         if (it==types.end() || it->second.id==absent) return nullptr;
-        return &it->second;
+        return &*it;
     }
+
+    // A simple unqualified base may be declared in an enclosing namespace.
+    // An ambiguous inner match shadows outer matches.
+    const Types::value_type* parent_of(const Types::value_type& entry) const {
+        const auto& type=entry.second;
+        if (type.parent.empty()) return nullptr;
+        if (!type.wrapper.empty()) {
+            if (type.proof==MacroForm::unknown)
+                type.proof=macros.identity(type.path,type.wrapper,type.line,type.localWrapper)
+                    ? MacroForm::identity : MacroForm::opaque;
+            if (type.proof!=MacroForm::identity) return nullptr;
+        }
+        if (!type.parent.starts_with('?')) return find(type.parent);
+        auto name=View(type.parent).substr(1);
+        View scope=entry.first;
+        scope.remove_suffix(1);
+        for (unsigned depth=0;depth<48;++depth) {
+            auto separator=scope.rfind('.');
+            scope=scope.substr(0,separator==View::npos ? 0 : separator+1);
+            String qualified(scope);
+            qualified+=name;
+            auto parent=types.find(qualified);
+            if (parent!=types.end()) return parent->second.id==absent ? nullptr : &*parent;
+            if (scope.empty()) return nullptr;
+            scope.remove_suffix(1);
+        }
+        return nullptr;
+    }
+
     // Accept complete single-inheritance chains up to a bounded depth.
     bool valid(const String& owner) const {
         auto t=find(owner);
         for (unsigned i=0;t && i<48;++i) {
-            if (t->parent.empty()) return true;
-            t=find(t->parent);
-            if (t && t->sealed) break;
+            if (t->second.parent.empty()) return true;
+            t=parent_of(*t);
+            if (t && t->second.sealed) break;
         }
         return false;
     }
@@ -59,17 +94,25 @@ class CppHierarchy {
     bool reachable(const Slot& slot,const String& receiver,const std::vector<Slot>& slots) const {
         if (!valid(slot.owner)) return false;
         auto t=find(slot.owner);
-        while (t && !t->parent.empty()) {
-            if (t->parent==receiver) return true;
-            auto middle=unique(slots,t->parent,slot.maximum);
+        while (t) {
+            t=parent_of(*t);
+            if (!t) break;
+            if (t->first==receiver) return true;
+            auto middle=unique(slots,t->first,slot.maximum);
             if (middle && middle->final) return false;
-            t=find(t->parent);
         }
         return false;
     }
 public:
+    // Index delivered C++ headers and source importers before resolving slots.
+    void file(View path,View modules) { macros.add(path,modules); }
+    void macro(View path,View name,View form) {
+        if (form!="identity" && form!="opaque") throw std::runtime_error("bad C++ macro signature");
+        macros.macro(path,name,form=="identity");
+    }
+
     // Consume only scanner-owned records. No pseudo-symbols become callable.
-    bool add(View key,Id id,Id lo,Id hi) {
+    bool add(View path,View key,Id id,Id lo,Id hi) {
         bool type=key.starts_with("cpp:type:");
         if (!type && !key.starts_with("cpp:slot:")) return false;
         key.remove_prefix(9);
@@ -79,7 +122,12 @@ public:
         auto name=key.substr(1,separator-1);
         auto tail=key.substr(separator+1);
         if (type) {
-            auto [it,first]=types.emplace(name,Type{id,String(tail),bool(flags&2)});
+            auto marker=tail.find('|');
+            auto wrapper=marker==View::npos ? View{} : tail.substr(marker+1);
+            bool local=wrapper.starts_with('=');
+            if (local) wrapper.remove_prefix(1);
+            auto [it,first]=types.emplace(name,Type{id,String(tail.substr(0,marker)),String(wrapper),
+                wrapper.empty() ? String{} : String(path),lo,bool(flags&2),local});
             if (!first) it->second.id=absent;
         } else {
             auto dot=name.rfind('.');
@@ -94,8 +142,8 @@ public:
     Id parent(const String& owner) const {
         if (!valid(owner)) return absent;
         auto t=find(owner);
-        if (t->parent.empty()) return absent;
-        return find(t->parent)->id;
+        auto base=t ? parent_of(*t) : nullptr;
+        return base ? base->second.id : absent;
     }
 
     // Walk to the nearest declaration before checking arity. An overload
@@ -103,7 +151,7 @@ public:
     template<class Has,class Resolve>
     bool bind(View path,View spelling,Id arity,Id caller,Site site,Graph& graph,
               Has has,Resolve resolve) const {
-        bool dynamic=spelling.starts_with("cpp:poly:");
+        bool dynamic=spelling.starts_with("cpp:poly:") || spelling.starts_with("cpp:this:");
         bool bare=spelling.starts_with("cpp:bare:");
         bool temporary=spelling.starts_with("cpp:temp:");
         if (!dynamic && !bare && !temporary && !spelling.starts_with("cpp:member:")) return false;
@@ -135,8 +183,9 @@ public:
                 return true;
             }
             auto t=find(owner);
-            if (!t || t->parent.empty()) return false;
-            owner=t->parent;
+            auto base=t ? parent_of(*t) : nullptr;
+            if (!base) return false;
+            owner=base->first;
         }
         Id direct=has(member)?resolve(member,site):selected->prototype;
         if (direct==absent) {
@@ -153,10 +202,9 @@ public:
         auto current=find(selected->owner);
         auto root=selected;
         while (!root->polymorphic) {
-            const auto& base=current->parent;
-            current=find(base);
+            current=current ? parent_of(*current) : nullptr;
             if (!current) return true;
-            auto ancestor=unique(slots,base,selected->maximum);
+            auto ancestor=unique(slots,current->first,selected->maximum);
             if (!ancestor) continue;
             if (ancestor->shape!=selected->shape || ancestor->final) return true;
             root=ancestor;

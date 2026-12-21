@@ -120,7 +120,7 @@ class Modules final : public Resolver {
             auto caller=data.number(),line=data.number(),column=data.number();
             auto name=data.text(),symbol=data.text();
             Id arity=data.number();
-            bool bare=symbol.starts_with("cpp:bare:");
+            bool bare=symbol.starts_with("cpp:bare:") || symbol.starts_with("cpp:this:");
             if (!bare && !symbol.starts_with("native-cpp:") && !symbol.starts_with("sketch:") &&
                 !symbol.starts_with("c:extern:")) continue;
             auto& sites=graph.nodes.at(caller).unresolved;

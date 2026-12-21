@@ -115,6 +115,116 @@ class CppDispatch(unittest.TestCase):
         self.assertEqual(self.edges('dispatches_to'), {('use(1)', 'B.f(0)'): 1})
         self.assertTrue(self.edges('contains'))
 
+    def test_decorated_class_and_wrapped_base(self):
+        """Track a decorated subclass and its definition through changes to the wrapper proof."""
+        annotations = '''#define PUBLIC_API __attribute__((visibility("default")))
+#if 0
+#define BASE_TYPE(item) Ignored
+#endif
+// #define BASE_TYPE(item) Ignored
+#define BASE_TYPE(item) item
+'''
+        source = '''#include "settings.hpp"
+#include "base.hpp"
+namespace lib::detail {
+class PUBLIC_API Concrete final : public BASE_TYPE(Base) {
+ public:
+    Concrete();
+    void run(Box<int> task) override;
+};
+}
+'''
+        self.step({
+            'settings.hpp': '#include "visibility.h"\n',
+            'visibility.h': annotations,
+            'base.hpp': '''namespace lib {
+template<class T> struct Box {};
+class Base {
+ public:
+    void execute(Box<int> task) { run(task); }
+    virtual void run(Box<int>) = 0;
+};
+}
+''',
+            'child.hpp': source,
+            'impl.cc': '''#include "child.hpp"
+lib::detail::Concrete::Concrete() {}
+void lib::detail::Concrete::run(Box<int> task) {}
+''',
+        })
+        expected_inheritance = {('lib.detail.Concrete', 'lib.Base'): 1}
+        expected_dispatch = {('lib.Base.execute(1)', 'lib.detail.Concrete.run(1)'): 1}
+        self.assertEqual(self.edges('inherits'), expected_inheritance)
+        self.assertEqual(self.edges('calls'), {('lib.Base.execute(1)', 'lib.Base.run(1)'): 1})
+        self.assertEqual(self.edges('dispatches_to'), expected_dispatch)
+
+        nodes, links = self.graph()
+        self.assertIn(('lib.detail.Concrete', 'child.hpp', 4, 18), {
+            (node['signature'], node['file'], node['line'], node['column'])
+            for node in nodes.values()
+        })
+        self.assertIn(('lib.detail.Concrete.Concrete(0)', 'impl.cc'), {
+            (node['signature'], node['file']) for node in nodes.values()
+        })
+        self.assertEqual([nodes[edge['target']]['file'] for edge in links
+                          if edge['relation'] == 'dispatches_to'], ['impl.cc'])
+
+        self.step({'visibility.h': annotations.replace('item) item', 'item) Unknown')})
+        self.assertFalse(self.edges('inherits'))
+        self.assertFalse(self.edges('dispatches_to'))
+        self.step({'visibility.h': annotations})
+        self.assertEqual(self.edges('inherits'), expected_inheritance)
+        self.assertEqual(self.edges('dispatches_to'), expected_dispatch)
+
+        self.step({'settings.hpp': ''})
+        self.assertFalse(self.edges('inherits'))
+        self.assertFalse(self.edges('dispatches_to'))
+        self.step({'settings.hpp': '#include "visibility.h"\n'})
+        self.assertEqual(self.edges('inherits'), expected_inheritance)
+        self.assertEqual(self.edges('dispatches_to'), expected_dispatch)
+
+        self.step({'settings.hpp': '#include "visibility.h"\n#include "undef.h"\n',
+                   'undef.h': '#undef BASE_TYPE\n'})
+        self.assertFalse(self.edges('inherits'))
+        self.assertFalse(self.edges('dispatches_to'))
+        self.step({'settings.hpp': '#include "visibility.h"\n'})
+
+        local_override = '#undef BASE_TYPE\n#define BASE_TYPE(item) Unknown\n'
+        self.step({'child.hpp': source.replace('namespace lib', local_override + 'namespace lib')})
+        self.assertFalse(self.edges('inherits'))
+        self.assertFalse(self.edges('dispatches_to'))
+
+    def test_unproved_base_wrappers(self):
+        """Ignore unrelated definitions, opaque replacements, and wrong-arity macros."""
+        self.step({'unrelated.hpp': '#define MISSING(T) T\n', 'types.cpp': '''namespace lib {
+struct Base { virtual void run() {} };
+#define WRONG(T) OtherType
+#define SECOND(T, U) U
+struct NotDerived : MISSING(Base) { void run() {} };
+struct WrongBase : WRONG(Base) { void run() {} };
+struct DropsBase : SECOND(Base, OtherType) { void run() {} };
+struct Plain : Base { void run() override {} };
+void call(Base& x) { x.run(); }
+}
+'''})
+        self.assertEqual(self.edges('inherits'), {('lib.Plain', 'lib.Base'): 1})
+        self.assertEqual(self.edges('dispatches_to'), {('lib.call(1)', 'lib.Plain.run(0)'): 1})
+
+    def test_implicit_virtual_receiver(self):
+        """Check an implicit receiver and exclude construction and local imported functions."""
+        self.step({'types.cpp': '''namespace helper { void run() {} }
+class Base {
+ public:
+    Base() { run(); }
+    ~Base() { run(); }
+    virtual void run() {}
+    void execute() { run(); }
+    void helperCall() { using helper::run; run(); }
+};
+class Derived : public Base { void run() override {} };
+'''})
+        self.assertEqual(self.edges('dispatches_to'), {('Base.execute(0)', 'Derived.run(0)'): 1})
+
     def test_opt_in(self):
         """Ordinary lexical builds still publish only callable definitions."""
         self.flags.remove('--semantic')

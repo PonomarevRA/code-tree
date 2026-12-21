@@ -35,7 +35,12 @@ Facts scan_csharp(const File& file,const std::vector<std::string>& defines,Metho
 using MethodQuery=std::function<void(std::string_view name,std::string_view owner)>;
 void cs_queries(const Facts& facts,const MethodQuery& emit);
 using TypeLookup=std::function<bool(std::string_view)>;
-std::unique_ptr<Resolver> cs_resolver(TypeLookup external={});
+struct AssemblyScope {
+    std::string_view name;
+    bool ambiguous=false;
+};
+using AssemblyLookup=std::function<AssemblyScope(std::string_view)>;
+std::unique_ptr<Resolver> cs_resolver(TypeLookup external={},AssemblyLookup assembly={});
 Facts scan_python(const File& file);
 std::unique_ptr<Resolver> py_resolver();
 bool shell_template(std::string_view path, std::string_view source);

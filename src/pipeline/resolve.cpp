@@ -10,7 +10,9 @@ namespace ct::pipeline {
 using namespace storage;
 namespace {
 struct Scope {
-    std::unique_ptr<Resolver> cs=cs_resolver(),py=py_resolver(),extra=extra_resolver();
+    std::unique_ptr<Resolver> cs,py=py_resolver(),extra=extra_resolver();
+    explicit Scope(const Context& context):
+        cs(cs_resolver({},[&context](Text path){ return context.assembly_scope(path); })) {}
     Resolver& engine(Text path) {
         if (path.ends_with(".cs")) return *cs;
         if (path.ends_with(".py")) return *py;
@@ -39,7 +41,7 @@ void reuse(const Unit& unit,const Snapshot& old,const std::optional<Ordinals>& r
 // The declaration pass stores no borrowed file data. A second pass binds only
 // dirty callers, streaming each group into the block writer immediately.
 void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,const fs::path& folder,Bound& selected) {
-    Scope scope;
+    Scope scope(spool.context);
     auto objects=options.semantic?object_resolver():nullptr;
     auto modules=options.semantic?module_resolver(spool.context):nullptr;
     auto previous=std::move(spool.graph);

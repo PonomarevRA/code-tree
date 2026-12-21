@@ -31,12 +31,16 @@ Project scan_project(const File& file) {
     Output out{result,slash==View::npos ? "." : normalized.substr(0,slash)};
     try {
         if (result.provider=="native-cmake") cmake(out,text,name=="CMakeLists.txt");
-        else if (result.provider=="native-msbuild") msbuild(out,text,name.ends_with("proj"));
+        else if (result.provider=="native-msbuild") {
+            auto assembly_default=name.ends_with(".csproj") ? name.substr(0,name.size()-7) : View{};
+            msbuild(out,text,name.ends_with("proj"),assembly_default);
+        }
         else if (result.provider=="native-gradle") gradle(out,text,name=="settings.gradle" || name=="settings.gradle.kts");
         else Config(out,text).scan();
     } catch (const Invalid&) {
         Project empty;
         empty.provider=std::move(result.provider);
+        empty.assemblyUncertain=name.ends_with(".csproj");
         return empty;
     }
     return result;

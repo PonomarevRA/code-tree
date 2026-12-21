@@ -126,6 +126,8 @@ test: all test-io test-languages $(OUT)/graph-ranges-test $(OUT)/archive-lock-te
 	python3 -B qa/luau.py $(OUT)/code-tree
 	python3 -B qa/business_next.py $(OUT)/code-tree
 	python3 -B qa/csharp_modern.py $(OUT)/code-tree
+	python3 -B qa/atlas_semantic_gaps.py $(OUT)/code-tree
+	python3 -B qa/csharp_dispatch.py $(OUT)/code-tree
 	python3 -B qa/template_ir.py $(OUT)/code-tree
 	python3 -B qa/formats.py $(OUT)/code-tree
 	python3 -B qa/languages.py $(OUT)/code-tree

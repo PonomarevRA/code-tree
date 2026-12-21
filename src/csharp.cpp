@@ -1,10 +1,9 @@
 // Dependency-free lexical C# analysis. Each linked site is a candidate, never
 // compiler evidence. No project load, SDK resolution or runtime dispatch occurs.
-// Inheritance, captures, interpolated expressions, file-specific references and
-// overload ranking with complex expressions may produce missing or extra links.
+// Lexical type and override facts supply source-backed dispatch candidates.
 #include "test_frameworks.hpp"
 #include "methods.hpp"
-#include "csharp_facts.hpp"
+#include "csharp_hierarchy.hpp"
 #include <deque>
 #include <limits>
 
@@ -34,12 +33,16 @@ struct Signature {
     bool constructor,is_static,visible;
     Id local_block;
     Id parent=UINT32_MAX;
+    unsigned slot_flags=0;
+    View explicit_type;
+    SourceFacet facet;
 
     View owner() const { return {start,owner_bytes}; }
     View name() const { return {start+owner_bytes+sizeof(Id),name_bytes}; }
     View payload() const {
-        // The name length and the method flags each occupy one word.
-        return {start+owner_bytes+sizeof(Id)+name_bytes+sizeof(Id),payload_bytes};
+        // A length prefixes the method name and explicit interface spelling.
+        // The two flag words sit between those strings.
+        return {start+owner_bytes+name_bytes+explicit_type.size()+4*sizeof(Id),payload_bytes};
     }
 };
 using Candidates = std::vector<const Signature*>;
@@ -102,6 +105,10 @@ static int conversion(View actual, const Formal& param, View generics, const Kno
     // to the permissive SDK reference fallback or boxing to object.
     if (actual=="ReadOnlySpan<byte>" || actual=="System.ReadOnlySpan<byte>")
         return wanted=="ReadOnlySpan<byte>" || wanted=="System.ReadOnlySpan<byte>" ? 0 : -1;
+    // System.ReadOnlySpan<char> has an implicit string conversion. The
+    // unqualified spelling is only eligible if no project type shadows it.
+    if (actual=="string" && (wanted=="System.ReadOnlySpan<char>" ||
+            (wanted=="ReadOnlySpan<char>" && !known.contains("ReadOnlySpan")))) return 1;
     if (actual == "null") return values.contains(wanted) ? -1 : 3;
     Reader names{generics};
     while (!names.empty()) if (names.text()==wanted) return 1;
@@ -121,7 +128,8 @@ static int conversion(View actual, const Formal& param, View generics, const Kno
 }
 
 // Match named and positional arguments exactly once, preserving optional trailing parameters.
-static int score(const Signature& method, const Actuals& arguments, const KnownTypes& known) {
+static int score(const Signature& method,const Actuals& arguments,const KnownTypes& known,
+                 const Hierarchy::BoundType& owner) {
     // Decode only signatures that survived name, visibility and receiver filtering.
     Reader data{method.payload()};
     auto count=data.number();
@@ -132,7 +140,7 @@ static int score(const Signature& method, const Actuals& arguments, const KnownT
     for (Id remaining=data.number();remaining;--remaining) {
         auto name=data.text(),type=data.text();
         Id flags=data.number();
-        params.push_back({name,type,bool(flags&1),bool(flags&2),bool(flags&4)});
+        params.push_back({name,owner.substitute(type),bool(flags&1),bool(flags&2),bool(flags&4)});
     }
     bool variadic=!params.empty() && params.back().variadic && params.back().type.ends_with("[]");
     if (!variadic && arguments.size() > params.size()) return -1;
@@ -194,6 +202,37 @@ class Indexes final : public Resolver {
     std::vector<Signature*> callers;
     std::vector<Id> heads;
     size_t indexed=0;
+    mutable Hierarchy hierarchy;
+    mutable bool prepared=false;
+    std::deque<Names> declaration_imports;
+    std::unordered_map<Id,HierarchyType> type_rows;
+    std::unordered_map<Member,Candidates,MemberHash> explicit_methods;
+
+    std::unordered_map<String,Id> components,assemblies;
+    AssemblyLookup assembly_lookup;
+
+    // Recognize reference assembly aggregate files and their exact sibling
+    // source directories. Ordinary ref/, test/ and other paths cannot pair.
+    SourceFacet facet(View path) {
+        auto slash=path.rfind('/');
+        if (slash==none) return {};
+        auto directory=path.substr(0,slash);
+        auto ref=directory.ends_with("/ref");
+        auto split=ref ? directory.size()-4 : path.rfind("/src/");
+        if (split==none || !split) return {};
+        auto component=path.substr(0,split);
+        if (ref) {
+            auto name=component.substr(component.rfind('/')+1);
+            auto filename=path.substr(slash+1);
+            if (!filename.ends_with(".cs") || filename.substr(0,filename.size()-3)!=name) return {};
+        }
+        auto [entry,_]=components.try_emplace(String(component),Id(components.size()+1));
+        auto scope=assembly_lookup ? assembly_lookup(path) : AssemblyScope{};
+        Id assembly=0;
+        if (!scope.name.empty())
+            assembly=assemblies.try_emplace(String(scope.name),Id(assemblies.size()+1)).first->second;
+        return {entry->second,assembly,ref,scope.ambiguous};
+    }
 
     // Chains reuse the caller table. Store one ordinal instead of a separate
     // hash node with duplicate owner and name views for each declaration.
@@ -223,22 +262,32 @@ class Indexes final : public Resolver {
     std::unordered_map<View,Candidates> extensions;
     std::unordered_map<Id,std::unordered_map<View,Candidates>> locals;
     KnownTypes known;
-    struct Value { View type,scope; bool is_static; };
-    std::unordered_map<Member,Value,MemberHash> fields;
+    struct Value { View type,scope; bool is_static; SourceFacet facet; };
+    std::unordered_map<Member,Value,MemberHash> fields,reference_fields;
 
     // Read one field or method. Keep local functions and extension methods
     // separate from ordinary members for lookup precedence.
-    void add_declaration(Reader& data, Id base, size_t count) {
+    void add_declaration(Reader& data,Id base,size_t count,const Names& imports,SourceFacet file_facet) {
         Id local=data.number();
+        if (local==type_record) {
+            HierarchyType row{global(base,data.number(),count),data.text(),data.number(),{},{},&imports,file_facet};
+            for (Id params=data.number();params;--params) row.parameters.push_back(data.text());
+            for (Id parents=data.number();parents;--parents) row.bases.push_back(data.text());
+            if (!row.bases.empty()) type_rows.emplace(row.id,row);
+            hierarchy.add(std::move(row));
+            return;
+        }
         if (local==UINT32_MAX) {
             Member key{data.text(),data.text()};
-            Value field{data.text(),scope_name(key.owner),bool(data.number())};
-            auto [it,inserted]=fields.emplace(key,field);
+            Value field{data.text(),scope_name(key.owner),bool(data.number()),file_facet};
+            auto& declarations=file_facet.reference ? reference_fields : fields;
+            auto [it,inserted]=declarations.emplace(key,field);
             if (!inserted) it->second.type={};
             return;
         }
         auto& m=methods.emplace_back();
         m.id=global(base,local,count);
+        m.facet=file_facet;
         Id parent=data.number();
         View owner=data.text(),name=data.text();
         m.start=owner.data();
@@ -250,6 +299,8 @@ class Indexes final : public Resolver {
         m.is_static=flags&4;
         m.visible=flags&8;
         m.local_block=flags>>4;
+        m.slot_flags=data.number();
+        m.explicit_type=data.text();
         // Keep a slice of the original compact parameter data instead of
         // allocating two dynamic arrays per method in the global index.
         auto start=data.data;
@@ -268,7 +319,10 @@ class Indexes final : public Resolver {
         if (m.id>=callers.size()) callers.resize(size_t(m.id)+1);
         if (callers[m.id]) throw std::runtime_error("duplicate C# method ID");
         callers[m.id]=&m;
-        if (explicit_member) return;
+        if (explicit_member) {
+            explicit_methods[{m.owner(),m.name()}].push_back(&m);
+            return;
+        }
         if (parent!=UINT32_MAX) {
             m.parent=global(base,parent,count);
             if (m.parent>=m.id) throw std::runtime_error("invalid C# local parent");
@@ -290,10 +344,15 @@ class Indexes final : public Resolver {
         const Value* match=nullptr;
         bool ambiguous=false;
         auto find=[&](View full) {
-            auto it=fields.find({full,name});
-            if (it==fields.end()) return;
-            ambiguous|=match!=nullptr;
-            match=&it->second;
+            auto collect=[&](const auto& declarations) {
+                auto it=declarations.find({full,name});
+                if (it==declarations.end() || !hierarchy.owns_member(full,it->second.facet,caller.facet))
+                    return;
+                ambiguous|=match!=nullptr;
+                match=&it->second;
+            };
+            collect(fields);
+            if (!reference_fields.empty()) collect(reference_fields);
         };
         auto scope=scope_name(caller.owner());
         if (owner.find('.')==none) {
@@ -315,17 +374,26 @@ class Indexes final : public Resolver {
         return match->type;
     }
 
+    // Read only the exact owner and spelling from the existing member hash index.
+    Candidates members(View owner,View name,SourceFacet facet) const {
+        Candidates result;
+        if (heads.empty()) return result;
+        Id i=heads[MemberHash{}({owner,name})&(heads.size()-1)];
+        while (i!=UINT32_MAX) {
+            auto* candidate=callers[i];
+            if (candidate->owner()==owner && candidate->name()==name &&
+                hierarchy.owns_member(owner,candidate->facet,facet)) result.push_back(candidate);
+            i=candidate->next;
+        }
+        return result;
+    }
+
     // Resolve simple receivers in the enclosing namespace or an explicit import.
     Candidates lookup(const Signature& caller,const Names& imports,View receiver, View name) const {
         Candidates result;
         auto append = [&](View owner) {
-            if (heads.empty()) return;
-            Id i=heads[MemberHash{}({owner,name})&(heads.size()-1)];
-            while (i!=UINT32_MAX) {
-                auto* candidate=callers[i];
-                if (candidate->owner()==owner && candidate->name()==name) result.push_back(candidate);
-                i=candidate->next;
-            }
+            auto found=members(owner,name,caller.facet);
+            result.insert(result.end(),found.begin(),found.end());
         };
         if (receiver == caller.owner() || receiver.find('.') != none) {
             append(receiver);
@@ -348,7 +416,8 @@ class Indexes final : public Resolver {
 
     // Search outward for recursive and sibling calls. A static local cannot
     // capture an outer nonstatic function, even if a member shares its name.
-    Candidates unqualified(const Signature& caller,const Names& imports,View name,View block) const {
+    Candidates unqualified(const Signature& caller,const Names& imports,View name,View block,
+                           bool* local_shadow=nullptr) const {
         bool static_boundary=false;
         auto scope=&caller;
         while (scope) {
@@ -362,7 +431,10 @@ class Indexes final : public Resolver {
                     shadowed=true;
                     if (!static_boundary || target->is_static) visible.push_back(target);
                 }
-                if (shadowed) return visible;
+                if (shadowed) {
+                    if (local_shadow) *local_shadow=true;
+                    return visible;
+                }
             }
             static_boundary|=scope->is_static;
             if (scope->parent==UINT32_MAX) break;
@@ -385,7 +457,8 @@ class Indexes final : public Resolver {
         if (!static_access && options.empty() && extensions.contains(name)) {
             for (auto m:extensions.at(name)) {
                 auto space=scope_name(m->owner());
-                if (space.empty() || space==scope_name(caller.owner()) || imports.contains(space))
+                if ((space.empty() || space==scope_name(caller.owner()) || imports.contains(space)) &&
+                    hierarchy.owns_member(m->owner(),m->facet,caller.facet))
                     options.push_back(m);
             }
             args.insert(args.begin(), Actual{{},receiver});
@@ -396,14 +469,17 @@ class Indexes final : public Resolver {
     // Preserve ambiguity and missing targets as unresolved sites. Never use
     // encounter order as a tie-breaker between equally applicable signatures.
     const Signature* choose(const Signature& caller,const Candidates& options,
-                         const Actuals& args,bool ctor,Site& site) const {
+                         const Actuals& args,bool ctor,Site& site,Hierarchy::BoundType owner={},
+                         bool allow_protected=false) const {
         const Signature* best = nullptr;
         int lowest = std::numeric_limits<int>::max();
         bool tie = false;
         for (auto m : options) {
             if (m->constructor != ctor || (ctor && m->is_static)) continue;
-            if (m->owner() != caller.owner() && !m->visible) continue;
-            int cost = score(*m,args,known);
+            if (m->owner() != caller.owner() && !m->visible &&
+                !(allow_protected && (m->slot_flags&protected_access))) continue;
+            auto bound=owner.type && owner.type->name==m->owner() ? owner : Hierarchy::BoundType{};
+            int cost = score(*m,args,known,bound);
             if (cost < 0 || cost > lowest) continue;
             tie = cost == lowest;
             best = m;
@@ -416,19 +492,210 @@ class Indexes final : public Resolver {
         return best;
     }
 
+    // Compare the normalized lexical parameter list for a class/interface slot.
+    // Unknown method type parameters are excluded until substitution is available.
+    bool same_signature(const Signature& left,const Hierarchy::BoundType& lhs,
+                        const Signature& right,const Hierarchy::BoundType& rhs) const {
+        Reader a{left.payload()},b{right.payload()};
+        if (a.number() || b.number()) return false;
+        Id count=a.number();
+        if (count!=b.number()) return false;
+        for (;count;--count) {
+            a.text();
+            b.text();
+            auto x=lhs.substitute(a.text()),y=rhs.substitute(b.text());
+            if ((a.number()>>3)!=(b.number()>>3)) return false;
+            auto xt=hierarchy.resolve(x,left.owner(),*lhs.type->imports,lhs.type->facet);
+            auto yt=hierarchy.resolve(y,right.owner(),*rhs.type->imports,rhs.type->facet);
+            if (xt || yt) {
+                if (xt.type!=yt.type || xt.arguments!=yt.arguments) return false;
+            } else if (x!=y) return false;
+        }
+        return true;
+    }
+
+    // Find the nearest exact member, keeping a same-signature new/hiding member
+    // as a barrier even if it does not participate in virtual dispatch.
+    const Signature* exact_slot(const Signature& model,const Hierarchy::BoundType& model_owner,
+                                const Hierarchy::BoundType& owner,bool* ambiguous=nullptr) const {
+        const Signature* result=nullptr;
+        for (auto entry:members(owner.type->name,model.name(),owner.type->facet)) {
+            if (entry->constructor || entry->is_static || !same_signature(model,model_owner,*entry,owner))
+                continue;
+            if (result) {
+                if (ambiguous) *ambiguous=true;
+                return nullptr;
+            }
+            result=entry;
+        }
+        return result;
+    }
+
+    Id slot_root(const Signature& member,Hierarchy::BoundType owner) const {
+        auto current=&member;
+        for (size_t depth=0;depth<64;++depth) {
+            if (!(current->slot_flags&override_slot))
+                return current->slot_flags&virtual_slot ? current->id : UINT32_MAX;
+            auto parent=hierarchy.parent(owner);
+            const Signature* slot=nullptr;
+            while (parent && depth++<64) {
+                bool ambiguous=false;
+                slot=exact_slot(*current,owner,parent,&ambiguous);
+                if (ambiguous || slot) break;
+                parent=hierarchy.parent(parent);
+            }
+            if (!slot || (slot->slot_flags&sealed_slot)) return UINT32_MAX;
+            current=slot;
+            owner=std::move(parent);
+        }
+        return UINT32_MAX;
+    }
+
+    // Resolve a virtual implementation for one concrete receiver. A new
+    // member has a distinct slot and cannot displace an inherited implementation.
+    const Signature* effective_slot(const Signature& declared,const Hierarchy::BoundType& owner,
+                                    Hierarchy::BoundType receiver,Id root) const {
+        for (size_t depth=0;receiver && depth<64;++depth,receiver=hierarchy.parent(receiver)) {
+            if (receiver==owner) return &declared;
+            auto method=exact_slot(declared,owner,receiver);
+            if (method && (method->slot_flags&override_slot) && slot_root(*method,receiver)==root)
+                return method;
+        }
+        return nullptr;
+    }
+
+    // An interface maps through the class that explicitly lists it. Subclasses
+    // can override that mapped virtual slot, but a same-named new member cannot
+    // silently reimplement an inherited interface.
+    const Signature* interface_target(const Signature& method,const Hierarchy::BoundType& interface,
+                                      Hierarchy::BoundType subtype) const {
+        auto owner=subtype;
+        const Signature* mapped=nullptr;
+        for (size_t depth=0;owner && depth<64;++depth,owner=hierarchy.parent(owner)) {
+            if (!hierarchy.declares_interface(owner,interface)) continue;
+            auto explicit_entries=explicit_methods.find({owner.type->name,method.name()});
+            if (explicit_entries!=explicit_methods.end()) {
+                for (auto entry:explicit_entries->second) {
+                    auto type=hierarchy.resolve(entry->explicit_type,owner.type->name,*owner.type->imports,owner.type->facet);
+                    if (!hierarchy.owns_member(owner.type->name,entry->facet,owner.type->facet) ||
+                        type.type!=interface.type || type.arguments!=interface.arguments ||
+                        !same_signature(method,interface,*entry,owner)) continue;
+                    if (mapped) return nullptr;
+                    mapped=entry;
+                }
+                if (mapped) return mapped;
+            }
+            for (size_t inherited=0;owner && inherited<64;++inherited,owner=hierarchy.parent(owner)) {
+                bool ambiguous=false;
+                mapped=exact_slot(method,interface,owner,&ambiguous);
+                if (ambiguous || (mapped && !(mapped->slot_flags&public_access))) return nullptr;
+                if (mapped) break;
+            }
+            break;
+        }
+        if (!mapped) return nullptr;
+        Id root=slot_root(*mapped,owner);
+        if (root==UINT32_MAX) return mapped;
+        return effective_slot(*mapped,owner,subtype,root);
+    }
+
+    // Emit existing distinct implementations as inferred candidates. The
+    // declared target stays a separate call edge at the same source site.
+    void dispatches(Id caller,const Hierarchy::BoundType& receiver,const Hierarchy::BoundType& owner,
+                    const Signature& declared,const Site& site,Graph& graph) const {
+        if (declared.owner()!=owner.type->name || declared.parent!=UINT32_MAX ||
+            (declared.slot_flags&sealed_slot) || (receiver.type->flags&sealed_type)) return;
+        bool interface=owner.type->flags&interface_type;
+        Id root=interface ? UINT32_MAX : slot_root(declared,owner);
+        if (!interface && root==UINT32_MAX) return;
+        std::set<Id> emitted;
+        bool complete=hierarchy.descendants(receiver,[&](const auto& subtype) {
+            if (subtype.type->flags&abstract_type) return;
+            auto target=interface ? interface_target(declared,owner,subtype)
+                                  : effective_slot(declared,owner,subtype,root);
+            if (target && target->id!=declared.id && !(target->slot_flags&abstract_slot))
+                emitted.insert(target->id);
+        });
+        if (!complete) return;
+        for (Id target:emitted)
+            graph.edges.push_back({caller,target,{site.line,site.column,site.name,"dispatches_to"}});
+    }
+
+    // Lookup an inherited interface member only when the nearest level has
+    // one applicable declaration. Distinct parents at the same level are ambiguous.
+    const Signature* interface_member(const Signature& caller,const Actuals& args,Site& site,
+                                      Hierarchy::BoundType& owner) const {
+        auto level=hierarchy.interfaces(owner);
+        std::vector<Hierarchy::BoundType> seen{owner};
+        while (!level.empty() && seen.size()<=128) {
+            std::vector<Hierarchy::BoundType> next;
+            const Signature* best=nullptr;
+            Hierarchy::BoundType declared_owner;
+            for (const auto& type:level) {
+                if (std::find(seen.begin(),seen.end(),type)!=seen.end()) continue;
+                seen.push_back(type);
+                auto options=members(type.type->name,site.name,type.type->facet);
+                std::erase_if(options,[](auto method){return method->is_static;});
+                auto candidate=choose(caller,options,args,false,site,type);
+                if (site.reason=="ambiguous" || (candidate && best && (candidate!=best || type!=declared_owner))) {
+                    site.reason="ambiguous";
+                    return nullptr;
+                }
+                if (candidate) {
+                    best=candidate;
+                    declared_owner=type;
+                }
+                for (auto& parent:hierarchy.interfaces(type)) {
+                    if (std::find(seen.begin(),seen.end(),parent)==seen.end() &&
+                        std::find(next.begin(),next.end(),parent)==next.end())
+                        next.push_back(std::move(parent));
+                }
+            }
+            if (best) {
+                owner=std::move(declared_owner);
+                return best;
+            }
+            level=std::move(next);
+        }
+        return nullptr;
+    }
+
 public:
-    explicit Indexes(TypeLookup lookup) { known.external=std::move(lookup); }
+    Indexes(TypeLookup lookup,AssemblyLookup assembly):assembly_lookup(std::move(assembly)) {
+        known.external=std::move(lookup);
+    }
 
     // Only declaration data must survive until the final binding pass.
-    void add(View,Id base,const Facts& file) override {
+    void add(View path,Id base,const Facts& file) override {
         if (file.declarations.empty()) return;
         Reader data{declarations.emplace_back(file.declarations)};
         known.local.merge(read_names(data));
-        while (!data.empty()) add_declaration(data,base,file.nodes.size());
+        const auto& imports=declaration_imports.emplace_back(read_names(data));
+        auto file_facet=facet(path);
+        while (!data.empty()) add_declaration(data,base,file.nodes.size(),imports,file_facet);
     }
 
     // Inputs for this file may be discarded immediately after this call.
     void bind(View, Id base, const Facts& file, Graph& graph) const override {
+        if (!prepared) {
+            hierarchy.prepare();
+            prepared=true;
+        }
+        for (Id i=0;i<graph.nodes.size();++i) {
+            auto type=type_rows.find(base+i);
+            if (type==type_rows.end()) continue;
+            auto& row=type->second;
+            auto canonical=hierarchy.owner(row.name,row.facet);
+            if (!canonical || canonical->id!=row.id) continue;
+            for (size_t index=0;index<row.bases.size();++index) {
+                auto target=hierarchy.resolve_base(row,row.bases[index]);
+                if (!hierarchy.related(row,target,index)) continue;
+                bool interface=target.type->flags&interface_type;
+                auto relation=interface && !(row.flags&interface_type) ? "implements" : "inherits";
+                const auto& node=file.nodes[i];
+                graph.edges.push_back({i,target.type->id,{node.line,node.column,String(target.type->name),relation}});
+            }
+        }
         if (file.references.empty()) return;
         Reader data{file.references};
         auto imports=read_names(data);
@@ -439,7 +706,7 @@ public:
             const Signature& caller=*entry;
             Site site{data.number(),data.number(),String(data.text()),"native-candidate"};
             auto kind=static_cast<Lookup>(data.number());
-            if (kind>Lookup::type) throw std::runtime_error("invalid C# lookup");
+            if (kind>Lookup::base) throw std::runtime_error("invalid C# lookup");
             Actuals args;
             String projected;
             View receiver;
@@ -450,10 +717,52 @@ public:
                 for (Id remaining=data.number();remaining;--remaining)
                     args.push_back({data.text(),value_type(data.text(),caller,imports)});
             }
-            auto options=candidates(caller,imports,kind,receiver,site.name,args);
-            auto best=choose(caller,options,args,kind==Lookup::constructor,site);
-            if (best) graph.edges.push_back({local,best->id,std::move(site)});
-            else graph.nodes[local].unresolved.push_back(std::move(site));
+            Hierarchy::BoundType bound;
+            if (kind==Lookup::instance || kind==Lookup::type)
+                bound=hierarchy.resolve(receiver,caller.owner(),imports,caller.facet);
+            else if (kind==Lookup::plain || kind==Lookup::base) {
+                bound.type=hierarchy.owner(caller.owner(),caller.facet);
+                if (kind==Lookup::base) bound=hierarchy.parent(bound);
+            }
+            const Signature* best=nullptr;
+            auto target_owner=bound;
+            bool local_shadow=false;
+            bool allow_protected=kind==Lookup::base || (bound && bound.type->name==caller.owner());
+            if (kind==Lookup::plain)
+                best=choose(caller,unqualified(caller,imports,site.name,receiver,&local_shadow),args,false,site,bound);
+            if (!best && bound && !local_shadow && site.reason!="ambiguous") {
+                for (size_t depth=0;target_owner && depth<64;++depth) {
+                    auto options=members(target_owner.type->name,site.name,target_owner.type->facet);
+                    bool only_static=kind==Lookup::type || (kind==Lookup::plain && caller.is_static);
+                    if (kind!=Lookup::plain || only_static)
+                        std::erase_if(options,[only_static](auto method){ return method->is_static!=only_static; });
+                    best=choose(caller,options,args,false,site,target_owner,allow_protected);
+                    if (best || site.reason=="ambiguous") break;
+                    if (kind==Lookup::instance && (target_owner.type->flags&interface_type)) {
+                        best=interface_member(caller,args,site,target_owner);
+                        break;
+                    }
+                    target_owner=hierarchy.parent(target_owner);
+                }
+            }
+            if (!best && kind!=Lookup::base && !local_shadow && site.reason!="ambiguous") {
+                // A known receiver may still bind an extension after member lookup.
+                auto options=candidates(caller,imports,kind,receiver,site.name,args);
+                if (!bound) best=choose(caller,options,args,kind==Lookup::constructor,site);
+                else if (kind==Lookup::instance && args.size()>0 && extensions.contains(site.name)) {
+                    const auto& eligible=extensions.at(site.name);
+                    std::erase_if(options,[&](auto candidate){
+                        return std::find(eligible.begin(),eligible.end(),candidate)==eligible.end();
+                    });
+                    best=choose(caller,options,args,false,site);
+                }
+            }
+            if (best) {
+                site.reason="native-candidate";
+                graph.edges.push_back({local,best->id,site});
+                if (kind!=Lookup::base && bound && target_owner && !best->is_static)
+                    dispatches(local,bound,target_owner,*best,site,graph);
+            } else graph.nodes[local].unresolved.push_back(std::move(site));
         }
     }
 };
@@ -517,7 +826,9 @@ void cs_queries(const Facts& facts,const MethodQuery& emit) {
     }
 }
 
-std::unique_ptr<Resolver> cs_resolver(TypeLookup lookup) { return std::make_unique<cs::Indexes>(std::move(lookup)); }
+std::unique_ptr<Resolver> cs_resolver(TypeLookup lookup,AssemblyLookup assembly) {
+    return std::make_unique<cs::Indexes>(std::move(lookup),std::move(assembly));
+}
 
 // Keep the original batch API. Only compact facts are retained between passes.
 void csharp(const std::vector<File>& files, Graph& graph, const std::vector<std::string>& defines) {

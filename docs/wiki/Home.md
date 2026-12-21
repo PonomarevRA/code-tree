@@ -20,4 +20,4 @@ The result contains `Save` at depth 0 and its caller `Run` at depth 1. Check `st
 | How do I support my own language? | [Analyzers and C API](Analyzers.md) |
 | What should I measure and cite? | [Evaluation](Evaluation.md) |
 
-Version 0.1.0 uses CTG1 revision 7, CTI010 and CTARC002. Rebuild prototype snapshots from source. Keep any old reader you need for historical exports separate.
+Version 0.1.0 uses CTG1 revision 7, CTI014 and CTARC002. Rebuild snapshots from source when upgrading from an earlier index. Keep any old reader you need for historical exports separate.

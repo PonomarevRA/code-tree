@@ -1,5 +1,6 @@
 #include "symbol_index.hpp"
 #include "facts.hpp"
+#include "csharp_facts.hpp"
 
 namespace ct {
 namespace {
@@ -28,8 +29,17 @@ struct Cursor {
 // cs::signatures in csharp_facts.hpp, including locals and visible fields.
 template<class Transfer> void declarations(Transfer& wire) {
     for (Id types=wire.number();types;--types) wire.text();
+    for (Id imports=wire.number();imports;--imports) wire.text();
     while (!wire.empty()) {
         Id id=wire.ordinal();
+        if (id==cs::type_record) {
+            wire.ordinal(); // type node
+            wire.text(); // qualified name
+            wire.number(); // type flags
+            for (Id parameters=wire.number();parameters;--parameters) wire.text();
+            for (Id bases=wire.number();bases;--bases) wire.text();
+            continue;
+        }
         if (id==unknown) {
             wire.text(); // owner
             wire.text(); // field
@@ -40,6 +50,8 @@ template<class Transfer> void declarations(Transfer& wire) {
         wire.ordinal(); // parent
         wire.method(id);
         wire.number(); // method flags
+        wire.number(); // virtual slot flags
+        wire.text(); // explicit interface
         for (Id generics=wire.number();generics;--generics) wire.text();
         for (Id parameters=wire.number();parameters;--parameters) {
             wire.text(); // name

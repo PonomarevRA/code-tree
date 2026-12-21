@@ -1,5 +1,7 @@
 #include "objects_scan.hpp"
 #include <algorithm>
+#include <array>
+#include <map>
 
 namespace ct::objects {
 struct Base {
@@ -22,10 +24,15 @@ struct Type {
 // edges are resolved after all aliases are available, before the first bind.
 class Indexer final : public Resolver {
     static constexpr size_t hierarchy_limit=96;
+    static constexpr size_t ts_dispatch_types=256;
+    static constexpr size_t ts_dispatch_targets=64;
+    static constexpr size_t ts_dispatch_cache_entries=1024;
+    using DispatchKey=std::array<Id,4>;
     std::unordered_map<String,Id> keys;
     std::unordered_map<String,String> aliases;
     std::unordered_map<Id,String> returns;
     mutable std::unordered_map<Id,Type> types;
+    mutable std::map<DispatchKey,std::vector<Id>> ts_dispatch_cache;
     mutable bool ready=false;
 
     // Resolve a finite chain of explicit exports. A duplicate declaration or
@@ -48,21 +55,21 @@ class Indexer final : public Resolver {
 
     // Collect distinct reachable types up to a hard limit. Reject rather than
     // choosing an arbitrary prefix of a wide hierarchy. Visited IDs stop cycles.
-    bool walk(Id root,bool down,std::vector<Id>& result) const {
+    bool walk(Id root,bool down,std::vector<Id>& result,size_t limit=hierarchy_limit) const {
         result.push_back(root);
         std::unordered_set<Id> visited{root};
         for (Index i=0;i<result.size();++i) {
             const auto& t=types.at(result[i]);
             if (down) {
-                if (t.children.size()>hierarchy_limit) return false;
+                if (t.children.size()>limit) return false;
                 for (Id next:t.children)
                     if (visited.insert(next).second) result.push_back(next);
             } else {
-                if (t.bases.size()>hierarchy_limit) return false;
+                if (t.bases.size()>limit) return false;
                 for (const auto& edge:t.bases)
                     if (edge.target!=missing && visited.insert(edge.target).second) result.push_back(edge.target);
             }
-            if (result.size()>hierarchy_limit) return false;
+            if (result.size()>limit) return false;
         }
         return true;
     }
@@ -156,25 +163,54 @@ class Indexer final : public Resolver {
         return nullptr;
     }
 
-    // Dispatch edges describe concrete candidates only. The statically selected
-    // method remains the sole call target at this coordinate.
-    void dispatch(const Access& a,Id receiver,const Member& selected,Graph& graph) const {
-        if ((a.receiver.mode&(exact|super)) || (selected.flags&(shared|hidden|sealed))) return;
-        if (types.at(receiver).children.empty()) return;
+    // Resolve the concrete family for this slot and arity. Wide TypeScript
+    // families have their own limits, leaving ordinary member lookup bounded.
+    std::vector<Id> dispatch_targets(const Access& a,Id receiver,Id selected,
+                                     size_t type_limit,size_t target_limit) const {
         std::vector<Id> family;
-        if (!walk(receiver,true,family)) return;
+        if (!walk(receiver,true,family,type_limit)) return {};
         std::vector<Id> alternatives;
-        for (auto child:family) {
+        for (Id child:family) {
             if (child==receiver || (types.at(child).flags&deferred)) continue;
             auto implementation=lookup(child,a,child);
-            if (!implementation || implementation->id==selected.id ||
+            if (!implementation || implementation->id==selected ||
                 (implementation->flags&(shared|hidden|deferred))) continue;
             alternatives.push_back(implementation->id);
         }
         std::sort(alternatives.begin(),alternatives.end());
         alternatives.erase(std::unique(alternatives.begin(),alternatives.end()),alternatives.end());
-        if (alternatives.size()>24) return;
-        for (Id target:alternatives)
+        if (alternatives.size()>target_limit) return {};
+        return alternatives;
+    }
+
+    // Reuse a TypeScript lookup across call sites with the same receiver,
+    // statically selected member and argument shape. The cache is per bind pass.
+    const std::vector<Id>& ts_targets(const Access& a,Id receiver,Id selected,
+                                      std::vector<Id>& scratch) const {
+        DispatchKey key{receiver,selected,a.arity,a.receiver.mode};
+        auto cached=ts_dispatch_cache.find(key);
+        if (cached!=ts_dispatch_cache.end()) return cached->second;
+        scratch=dispatch_targets(a,receiver,selected,ts_dispatch_types,ts_dispatch_targets);
+        if (ts_dispatch_cache.size()>=ts_dispatch_cache_entries || types.at(receiver).children.size()<2)
+            return scratch;
+        return ts_dispatch_cache.emplace(key,std::move(scratch)).first->second;
+    }
+
+    // Dispatch edges describe concrete candidates only. The statically selected
+    // method remains the sole call target at this coordinate.
+    void dispatch(const Access& a,Id receiver,const Member& selected,Graph& graph) const {
+        if ((a.receiver.mode&(exact|super)) || (selected.flags&(shared|hidden|sealed))) return;
+        const auto& type=types.at(receiver);
+        if (type.children.empty()) return;
+        std::vector<Id> scratch;
+        const std::vector<Id>* alternatives;
+        if (type.key.starts_with("T:")) {
+            alternatives=&ts_targets(a,receiver,selected.id,scratch);
+        } else {
+            scratch=dispatch_targets(a,receiver,selected.id,hierarchy_limit,24);
+            alternatives=&scratch;
+        }
+        for (Id target:*alternatives)
             graph.edges.push_back({a.caller,target,{a.line,a.column,a.name,"dispatches_to"}});
     }
 

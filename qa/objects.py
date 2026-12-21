@@ -51,6 +51,34 @@ class Objects(unittest.TestCase):
         self.assertEqual(self.step({'worker.ts': None}), calls + second)
         self.assertFalse(self.step({'api.ts': None}))
 
+    def test_ts_wide_interface_dispatch(self):
+        """Both call sites keep all compatible implementations of a wide interface."""
+        api = 'export interface Port { send(...args: unknown[]): void; }'
+        client = """import { Port } from './api';
+            export function use(p: Port) { p.send(5); p.send(6); }"""
+        workers = ["import { Port } from './api';"]
+        for i in range(50):
+            workers.append(f'class Worker{i} implements Port {{ send(...args: unknown[]) {{}} }}')
+        workers.extend(f'class Child{i} extends Worker0 {{}}' for i in range(50))
+        workers.append('class Unrelated { send(...args: unknown[]) {} }')
+        files = {'api.ts': api, 'client.ts': client, 'workers.ts': '\n'.join(workers)}
+        expected = Counter({('use(1)', 'calls', 'Port.send(0)'): 2})
+        for i in range(50):
+            expected[(f'Worker{i}', 'implements', 'Port')] = 1
+            expected[(f'Child{i}', 'inherits', 'Worker0')] = 1
+            expected[('use(1)', 'dispatches_to', f'Worker{i}.send(0)')] = 2
+        self.assertEqual(self.step(files), expected)
+        self.assertEqual(self.step({'workers.ts': None}),
+                         Counter({('use(1)', 'calls', 'Port.send(0)'): 2}))
+
+    def test_ts_wide_dispatch_respects_target_budget(self):
+        """An over-budget target set leaves the static edge and emits no prefix."""
+        workers = ['interface Port { send(): void; }', 'function use(p: Port) { p.send(); }']
+        workers += [f'class Worker{i} implements Port {{ send() {{}} }}' for i in range(65)]
+        pairs = self.step({'app.ts': '\n'.join(workers)})
+        relevant = Counter({edge: count for edge, count in pairs.items() if edge[0] == 'use(1)'})
+        self.assertEqual(relevant, Counter({('use(1)', 'calls', 'Port.send(0)'): 1}))
+
     def test_ts_fields_and_results(self):
         """Inherited fields, parameter properties, inferred returns and chained results."""
         pairs = self.step({'service.ts': """

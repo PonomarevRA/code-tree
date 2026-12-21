@@ -21,6 +21,8 @@ std::string encode(const Project& p) {
         out.number(Id(field->size()));
         for (auto& value:*field) out.text(value);
     }
+    out.text(p.assembly);
+    out.number(p.assemblyUncertain);
     for (auto& [name,path]:p.aliases) { out.text(name); out.text(path); }
     return std::move(out.data);
 }
@@ -31,6 +33,8 @@ Project decode(Text data) {
     project.provider=in.text();
     for (auto field:{&project.defines,&project.includes,&project.sources,&project.references})
         for (Id n=in.number();n;--n) field->emplace_back(in.text());
+    project.assembly=in.text();
+    project.assemblyUncertain=in.number()!=0;
     while (!in.empty()) {
         auto name=in.text();
         project.aliases.emplace_back(name,in.text());
@@ -98,7 +102,7 @@ void Context::build_index() const {
 
 // Prefer exact membership. Otherwise walk enclosing directories from the
 // nearest to the root. An equal-priority conflict cannot pick arbitrary flags.
-Project Context::select(Text path) const {
+Context::Match Context::match(Text path) const {
     if (projects.empty()) return {};
     if (!indexed) build_index();
     auto language=provider(path);
@@ -126,11 +130,24 @@ Project Context::select(Text path) const {
         dir.remove_suffix(1);
         dir=dir.substr(0,dir.rfind('/')+1);
     }
-    if (!best || tie) return {};
+    return {best,tie};
+}
+
+// Expose only the identity of the unique owning C# project. Borrowed data
+// stays valid throughout a binding pass, after all project frames are loaded.
+AssemblyScope Context::assembly_scope(Text path) const {
+    auto selected=match(path);
+    if (selected.ambiguous || !selected.project) return {{},selected.ambiguous};
+    return {selected.project->assembly,selected.project->assemblyUncertain};
+}
+
+Project Context::select(Text path) const {
+    auto selected=match(path);
+    if (selected.ambiguous || !selected.project) return {};
     Project result;
-    result.provider=best->provider;
+    result.provider=selected.project->provider;
     std::set<const Project*> visited;
-    extend(*best,result,visited);
+    extend(*selected.project,result,visited);
     return result;
 }
 
@@ -227,9 +244,11 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
         if (language=="native-cpp" && !file.path.ends_with(".h")) symbols.emplace_back("__cplusplus=1");
         std::vector<Alias> aliases;
         try {
-            auto includes=preprocess(file,symbols,aliases);
-            if (syntax && aliases.empty()) methods=syntax->prepare(file,settings);
-            facts=scan_contextual(file,config,aliases,methods,includes);
+            std::vector<MacroSignature> macros;
+            auto includes=preprocess(file,symbols,aliases,language=="native-cpp" ? &macros : nullptr);
+            if (syntax && std::none_of(aliases.begin(),aliases.end(),[](const Alias& alias){ return !alias.name.empty(); }))
+                methods=syntax->prepare(file,settings);
+            facts=scan_contextual(file,config,aliases,methods,includes,macros);
             Writer data;
             for (auto& inc:includes) {
                 data.text(inc.system?"system":"includes");
@@ -237,7 +256,16 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
                 data.number(inc.line);
                 data.number(inc.column);
             }
-            if (!facts.errors) facts.modules=std::move(data.data);
+            if (!facts.errors) {
+                facts.modules=std::move(data.data);
+                // Changing an intermediate include can hide or expose a base wrapper.
+                if (language=="native-cpp" && std::any_of(includes.begin(),includes.end(),
+                    [](const Include& include){ return !include.system; })) {
+                    auto posting=std::lower_bound(facts.provides.begin(),facts.provides.end(),"cpp:hierarchy");
+                    if (posting==facts.provides.end() || *posting!="cpp:hierarchy")
+                        facts.provides.insert(posting,"cpp:hierarchy");
+                }
+            }
         } catch (const std::invalid_argument&) {
             facts={};
             facts.errors=1;

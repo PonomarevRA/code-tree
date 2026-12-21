@@ -11,7 +11,7 @@ extern "C" {
 #define CT_VERSION "0.1.0"
 #define CT_ABI_VERSION 1u
 /* Revision of persisted analysis rules. It can advance within ABI 1. */
-#define CT_INDEX_SIGNATURE "CTI010"
+#define CT_INDEX_SIGNATURE "CTI014"
 #define CT_UNRESOLVED UINT32_MAX
 #define CT_STABLE_SIZE 33u
 

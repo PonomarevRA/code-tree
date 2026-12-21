@@ -50,7 +50,10 @@ class Native(unittest.TestCase):
                     self.folder = Path(tmp) / 'snapshot'
                     data = self.build(case['files'])
                     loc = {n['id']: (n['file'], n['line']) for n in data['nodes']}
-                    actual = {loc[e['source']] + loc[e['target']] for e in data['links']}
+                    # Legacy C# labels record static calls. Slot and type
+                    # relationships have independent assertions in csharp_dispatch.py.
+                    actual = {loc[e['source']] + loc[e['target']] for e in data['links']
+                              if not loc[e['source']][0].endswith('.cs') or e['relation']=='calls'}
                     self.assertEqual(actual, set(map(tuple, case['expected'])))
 
     def test_mixed(self):

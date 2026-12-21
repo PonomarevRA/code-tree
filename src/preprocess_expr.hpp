@@ -14,6 +14,8 @@ struct Macro {
     String body,alias;
     bool function=false;
     bool unary_constant=false;
+    bool declared=false;
+    bool identity=false;
 };
 using Macros=std::map<String,Macro,std::less<>>;
 

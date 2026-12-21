@@ -215,7 +215,7 @@ bool uses_settings(const File& file) {
 // Pull exactly one new source at a time. A repeated path inside one transaction is rejected.
 void consume(NextChange next,const Options& options,Files& files,Spool& spool,Activity& stats) {
     Keys touched,seeds,changed;
-    bool projects_changed=false;
+    bool projects_changed=false,csharp_projects_changed=false;
     ScanPool pool(analyze,options);
     auto save=[&](ScanLane& lane) {
         auto unit=store_facts(lane.file,options,spool,lane.digest,lane.facts);
@@ -261,6 +261,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
             if (project) {
                 spool.context.remove(path);
                 projects_changed=true;
+                csharp_projects_changed|=path.ends_with(".csproj");
             }
             if (options.semantic) changed.insert(family(path));
             if (options.probabilistic) profile::remove(spool,path);
@@ -311,7 +312,10 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
                                     fresh.inferredV!=old->second.inferredV))
                 spool.sameFacts=false;
         }
-        if (project) projects_changed=true;
+        if (project) {
+            projects_changed=true;
+            csharp_projects_changed|=path.ends_with(".csproj");
+        }
         if (options.semantic && (old==files.end() || old->second.exports!=fresh.exports ||
                                 old->second.count!=fresh.count)) changed.insert(family(path));
         ++stats.parsed;
@@ -350,6 +354,9 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
                 throw std::invalid_argument("supply project frames first and resend affected source: "+path);
             // A new subtype, header or module can resolve an old unknown site.
             auto group=family(path);
+            // An assembly identity can alter candidates in another project.
+            // Rebind C# from cached facts after project ownership changes.
+            if (csharp_projects_changed && group=="native-csharp") unit.dirty=true;
             if ((group=="native-java" || group=="es" || group=="cc") && changed.contains(group))
                 unit.dirty=true;
         }

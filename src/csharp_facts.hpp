@@ -10,7 +10,18 @@ struct Argument { View name; String type; };
 using Arguments = std::vector<Argument>;
 using Keys = std::set<String>;
 constexpr View collection_prefix="@collection:";
-enum class Lookup : Id { blocked, plain, constructor, instance, type };
+enum class Lookup : Id { blocked, plain, constructor, instance, type, base };
+constexpr Id type_record=UINT32_MAX-1;
+
+inline View simple_type(View type) {
+    type=type.substr(0,type.find_first_of("<[?"));
+    return type.substr(type.rfind('.')+1);
+}
+
+inline void hierarchy_key(Keys& keys,View type) {
+    auto name=simple_type(type);
+    if (!name.empty()) keys.emplace("cs:h:"+String(name));
+}
 
 // Canonical order makes equivalent signatures byte-identical across runs.
 template<class Set> void write_names(Writer& out, const Set& names) {
@@ -32,6 +43,26 @@ inline String signatures(const Unit& unit, Keys& provides, Keys& needs) {
     Writer out;
     write_names(out,unit.type_names);
     for (auto type:unit.type_names) provides.emplace("cs:t:"+String(type));
+    write_names(out,unit.imports);
+    for (const auto& type:unit.types) {
+        out.number(type_record);
+        out.number(type.id);
+        out.text(type.name);
+        out.number(type.flags);
+        out.number(Id(type.parameters.size()));
+        for (const auto& param:type.parameters) out.text(param);
+        out.number(Id(type.bases.size()));
+        for (const auto& base:type.bases) {
+            out.text(base);
+            hierarchy_key(provides,base);
+            hierarchy_key(needs,base);
+            require_type(needs,simple_type(base));
+        }
+        if (!type.bases.empty()) {
+            hierarchy_key(provides,type.name);
+            hierarchy_key(needs,type.name);
+        }
+    }
     // The reserved ID distinguishes value declarations from real graph nodes.
     for (auto& [owner,fields]:unit.fields) {
         for (auto& [name,field]:fields) {
@@ -53,12 +84,14 @@ inline String signatures(const Unit& unit, Keys& provides, Keys& needs) {
         out.text(m.name);
         out.number(m.constructor | (m.explicit_member<<1) | (m.is_static<<2) |
                    (m.visible<<3) | (m.local_block<<4));
+        out.number(m.slot_flags);
+        out.text(m.explicit_type);
         write_names(out,m.generics);
         out.number(Id(m.parameters.size()));
         for (const auto& p:m.parameters) {
             out.text(p.name);
             out.text(p.type);
-            out.number(p.optional | (p.extension<<1) | (p.variadic<<2));
+            out.number(p.optional | (p.extension<<1) | (p.variadic<<2) | (p.passing<<3));
             require_type(needs,p.type);
         }
     }
@@ -277,13 +310,20 @@ class Calls {
         if (out.data.size() > reference_limit) throw std::invalid_argument("C# facts too large");
         if (lookup==Lookup::blocked) return;
         needs.emplace("cs:m:"+String(token.text));
-        if (lookup!=Lookup::plain) require_type(needs,receiver);
+        if (lookup!=Lookup::plain) {
+            require_type(needs,receiver);
+            require_type(needs,simple_type(receiver));
+        }
+        hierarchy_key(needs,lookup==Lookup::plain || lookup==Lookup::base ? caller.owner : receiver);
         out.text(receiver);
         out.number(Id(args.size()));
         for (const auto& arg:args) {
             out.text(arg.name);
             out.text(arg.type);
             require_type(needs,arg.type);
+            // A project declaration can shadow the SDK span used by a
+            // candidate signature outside this caller's source file.
+            if (arg.type=="string") require_type(needs,"ReadOnlySpan");
         }
         // Long names referenced repeatedly must not amplify a single file forever.
         if (out.data.size() > reference_limit) throw std::invalid_argument("C# facts too large");
@@ -309,6 +349,8 @@ class Calls {
         // A postfix null suppression keeps the statically declared receiver.
         if (u.at(object)=="!") --object;
         View receiver=u.at(object);
+        if (receiver=="base" && !caller.is_static)
+            return emit(i,Lookup::base,caller.owner,arguments(open));
         if (!word(receiver) || (receiver=="this" && caller.is_static))
             return emit(i,Lookup::blocked,{},{});
         if (u.at(object-1)==".") {
@@ -322,7 +364,7 @@ class Calls {
         if (receiver=="this") receiver=caller.owner;
         else if (type) receiver=*type;
         if (receiver.empty() || receiver=="dynamic") return emit(i,Lookup::blocked,{},{});
-        emit(i,static_access ? Lookup::type : Lookup::instance,receiver,arguments(open));
+        emit(i,static_access ? Lookup::type : Lookup::instance,u.type_spelling(String(receiver)),arguments(open));
     }
 
     // A switch-expression arm executes in the caller. A nested lambda does not.

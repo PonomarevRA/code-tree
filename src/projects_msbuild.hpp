@@ -1,5 +1,6 @@
 #pragma once
 #include "projects_common.hpp"
+#include <optional>
 
 namespace ct::projects {
 // Read an XML name, allowing the namespace prefix used by older xbuild files.
@@ -58,7 +59,7 @@ inline bool known_parent(View parent,View tag) {
     if (parent=="itemgroup") return tag=="compile" || tag=="clcompile" || tag=="clinclude" ||
         tag=="projectreference";
     if (parent=="itemdefinitiongroup") return tag=="clcompile";
-    if (parent=="propertygroup") return tag=="defineconstants" || tag=="includepath";
+    if (parent=="propertygroup") return tag=="defineconstants" || tag=="includepath" || tag=="assemblyname";
     if (parent=="clcompile") return tag=="preprocessordefinitions" || tag=="additionalincludedirectories";
     return false;
 }
@@ -88,9 +89,10 @@ inline void ms_property(Output& out,View tag,View value,bool project) {
 }
 
 // Scan XML in source order, refusing to retain partial data on malformed tags.
-inline void msbuild(Output& out,View text,bool project) {
+inline void msbuild(Output& out,View text,bool project,View assembly_default) {
     std::vector<XmlElement> stack;
     bool root=false;
+    std::optional<std::string> literal_assembly;
     while (!text.empty()) {
         auto end=std::min(text.find('<'),text.size());
         auto body=text.substr(0,end);
@@ -105,6 +107,20 @@ inline void msbuild(Output& out,View text,bool project) {
             text.remove_prefix(1);
             auto& node=stack.back();
             if (node.active && node.leaf) ms_property(out,node.tag,body,project);
+            if (!assembly_default.empty() && stack.size()>=3 &&
+                stack[stack.size()-2].tag=="propertygroup" && node.tag=="assemblyname") {
+                auto name=trim(body);
+                bool literal=stack.size()==3 && node.active && node.leaf && !name.empty() &&
+                    name.size()<=256 &&
+                    std::all_of(name.begin(),name.end(),[](char c){return word(c) || c=='.' || c=='-';});
+                if (!literal) out.result.assemblyUncertain=true;
+                else {
+                    auto identity=lower(name);
+                    if (literal_assembly && *literal_assembly!=identity)
+                        out.result.assemblyUncertain=true;
+                    else literal_assembly=std::move(identity);
+                }
+            }
             stack.pop_back();
             continue;
         }
@@ -136,13 +152,21 @@ inline void msbuild(Output& out,View text,bool project) {
                 });
             }
         }
-        if (text.starts_with("/>")) text.remove_prefix(2);
-        else {
+        if (text.starts_with("/>")) {
+            // An explicit empty AssemblyName has no stable stem fallback.
+            if (!assembly_default.empty() && node.tag=="assemblyname" &&
+                !stack.empty() && stack.back().tag=="propertygroup")
+                out.result.assemblyUncertain=true;
+            text.remove_prefix(2);
+        } else {
             if (stack.size()>=max_depth) throw Invalid{};
             text.remove_prefix(1);
             stack.push_back(std::move(node));
         }
     }
     if (!root || !stack.empty()) throw Invalid{};
+    // A conditional, generated or conflicting property has no static identity.
+    if (!assembly_default.empty() && !out.result.assemblyUncertain)
+        out.result.assembly=literal_assembly.value_or(lower(assembly_default));
 }
 }

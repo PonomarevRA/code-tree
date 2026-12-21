@@ -52,7 +52,8 @@ struct Scope {
     std::vector<Id> targets;
     std::map<Id,Id> csBases;
     Types& types;
-    explicit Scope(Types& types,const Options& options,const Context& context):types(types) {
+    const Context& context;
+    explicit Scope(Types& types,const Options& options,const Context& context):types(types),context(context) {
         if (options.semantic) modules=module_resolver(context);
     }
 
@@ -60,7 +61,8 @@ struct Scope {
     void add(const Files::value_type& entry,const Facts& facts) {
         auto& [path,unit]=entry;
         if (path.ends_with(".cs")) {
-            if (!cs) cs=cs_resolver([this](Text name){ return types.contains(name); });
+            if (!cs) cs=cs_resolver([this](Text name){ return types.contains(name); },
+                                    [this](Text path){ return context.assembly_scope(path); });
             Id base=Id(targets.size());
             if (unit.dirty) csBases.emplace(unit.old,base);
             cs->add(path,base,facts);
@@ -188,7 +190,13 @@ Bound bind_selected(const Files& files,Spool& spool,const Options& options,Activ
         methods(facts,entries,spool,selected,stats);
         for (auto& key:unit.needs) {
             if (key.starts_with("cs:t:") || key.starts_with("cs:m:")) continue;
-            candidates(spool,key,selected,stats);
+            if (key.starts_with("cs:h:")) {
+                // A one-file slice cannot prove the base chain or enumerate
+                // all applicable subclasses. Use the full declaration pass.
+                std::set<Id> matches;
+                candidates(spool,key,matches,stats);
+                if (!matches.empty()) return {};
+            } else candidates(spool,key,selected,stats);
         }
     }
     bool scoped=false;

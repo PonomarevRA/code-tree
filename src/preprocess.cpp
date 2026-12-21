@@ -2,6 +2,7 @@
 #include "preprocess.hpp"
 #include "preprocess_expr.hpp"
 #include <algorithm>
+#include <set>
 
 namespace ct::pp {
 struct Point { Id line,column; };
@@ -132,6 +133,8 @@ class Preprocessor {
     std::vector<Include> includes;
     std::vector<Alias>& aliases;
     Alias pending{};
+    std::vector<MacroSignature>* signatures;
+    std::set<String,std::less<>> undefined;
     Line line;
     bool block=false;
     String raw_end;
@@ -140,16 +143,19 @@ class Preprocessor {
     bool enabled() const { return branches.empty() || branches.back().active; }
 
     // Define names through a shared path for source directives and build flags.
-    void define(View name,View value,bool function=false,View parameters={}) {
+    void define(View name,View value,bool function=false,View parameters={},bool declared=false) {
         if (name.empty() || macros.size()>=65536 || value.size()>1024*1024) invalid();
         value=trim(value);
         charge(budget,name.size()+value.size()+64);
         Macro definition{String(value),{},function};
+        definition.declared=declared;
+        if (auto erased=undefined.find(name);erased!=undefined.end()) undefined.erase(erased);
         if (function) {
             definition.alias=forwarding(parameters,value);
             // A local feature probe may supply a literal fallback for every
             // argument. Recognize this shape without emulating a compiler.
             auto param=identifier(parameters);
+            definition.identity=signatures && !param.empty() && trim(parameters).empty() && value==param;
             definition.unary_constant=!param.empty() && trim(parameters).empty() &&
                 !value.empty() && std::all_of(value.begin(),value.end(),digit);
         } else {
@@ -162,10 +168,10 @@ class Preprocessor {
     // Parentheses adjacent to the macro name distinguish a function-like define.
     void definition(View input) {
         auto name=identifier(input);
-        if (!input.starts_with('(')) { define(name,input); return; }
+        if (!input.starts_with('(')) { define(name,input,false,{},true); return; }
         auto end=input.find(')');
         if (end==View::npos) invalid();
-        define(name,input.substr(end+1),true,input.substr(1,end-1));
+        define(name,input.substr(end+1),true,input.substr(1,end-1),true);
     }
 
     // Directives requiring a single name reject trailing expressions.
@@ -241,17 +247,32 @@ class Preprocessor {
             branches.pop_back();
         } else if (enabled()) {
             if (kind=="define") definition(input);
-            else if (kind=="undef") macros.erase(String(single(input)));
+            else if (kind=="undef") {
+                auto name=single(input);
+                macros.erase(String(name));
+                if (signatures) {
+                    charge(budget,name.size()+64);
+                    undefined.emplace(name);
+                }
+            }
             else if (kind=="include") include(input);
             else if (kind=="error") invalid();
         }
+    }
+
+    // Classify a locally visible wrapper before considering repository-wide evidence.
+    MacroForm macro_form(View name) const {
+        if (!signatures) return MacroForm::unknown;
+        auto it=macros.find(name);
+        if (it!=macros.end()) return it->second.identity ? MacroForm::identity : MacroForm::opaque;
+        return undefined.contains(name) ? MacroForm::opaque : MacroForm::unknown;
     }
 
     // Keep replacement names separate from the source. The scanner substitutes
     // the token view at this location, so longer names never shift later sites.
     void alias(View name,size_t offset) {
         auto joined=line.join(offset,offset+name.size());
-        if (joined.empty() && macros.empty()) return;
+        if (joined.empty() && macros.empty() && undefined.empty()) return;
         if (!joined.empty()) name=joined;
         View target=name;
         bool function=false;
@@ -268,10 +289,18 @@ class Preprocessor {
             target=m.alias;
             function|=m.function;
         }
-        if (target==name && joined.empty()) return;
+        auto form=macro_form(name);
+        if (target==name && joined.empty()) {
+            if (form!=MacroForm::unknown) {
+                auto p=line.point(offset);
+                charge(budget,32);
+                pending={p.line,p.column,{},form};
+            }
+            return;
+        }
         auto p=line.point(offset);
         charge(budget,target.size()+64);
-        Alias changed{p.line,p.column,String(target)};
+        Alias changed{p.line,p.column,String(target),form};
         if (function) pending=std::move(changed);
         else aliases.push_back(std::move(changed));
     }
@@ -337,7 +366,7 @@ class Preprocessor {
                 std::fill(line.text.begin()+i,line.text.end(),' ');
                 break;
             }
-            if (!pending.name.empty()) {
+            if (pending.line) {
                 if (text[i]=='(') aliases.push_back(std::move(pending));
                 pending={};
             }
@@ -368,7 +397,8 @@ class Preprocessor {
         return false;
     }
 public:
-    explicit Preprocessor(std::vector<Alias>& changed):aliases(changed) {}
+    explicit Preprocessor(std::vector<Alias>& changed,std::vector<MacroSignature>* exported)
+        :aliases(changed),signatures(exported) {}
 
     // Command-line definitions default to 1. Bare source #define has an empty
     // replacement list and is still visible to #ifdef.
@@ -391,6 +421,17 @@ public:
             line.write(output,keep);
         }
         if (!branches.empty() || block || !raw_end.empty()) invalid();
+        if (signatures) {
+            for (const auto& [name,macro]:macros) {
+                if (!macro.declared) continue;
+                charge(budget,name.size()+48);
+                signatures->push_back({name,macro.identity ? MacroForm::identity : MacroForm::opaque});
+            }
+            for (const auto& name:undefined) {
+                charge(budget,name.size()+48);
+                signatures->push_back({name,MacroForm::opaque});
+            }
+        }
         file.text=std::move(output);
         return std::move(includes);
     }
@@ -399,12 +440,15 @@ public:
 
 namespace ct {
 // Do not publish partial aliases or a partial transformed file on a rejected scan.
-std::vector<Include> preprocess(File& file,const std::vector<std::string>& defines,std::vector<Alias>& aliases) {
+std::vector<Include> preprocess(File& file,const std::vector<std::string>& defines,std::vector<Alias>& aliases,
+                                std::vector<MacroSignature>* signatures) {
     std::vector<Alias> changed;
-    pp::Preprocessor scanner(changed);
+    std::vector<MacroSignature> declarations;
+    pp::Preprocessor scanner(changed,signatures ? &declarations : nullptr);
     for (const auto& define:defines) scanner.option(define);
     auto includes=scanner.run(file);
     aliases=std::move(changed);
+    if (signatures) *signatures=std::move(declarations);
     return includes;
 }
 }

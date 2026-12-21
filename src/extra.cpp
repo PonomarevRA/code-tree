@@ -10,6 +10,7 @@
 #include "hdl.hpp"
 #include "design.hpp"
 #include "wire.hpp"
+#include <map>
 #include <algorithm>
 #include <filesystem>
 #include <unordered_map>
@@ -89,6 +90,7 @@ class Scanner {
     const String provider;
     std::vector<Token> ts;
     const Project* config;
+    std::vector<std::pair<Index,MacroForm>> local_macros;
     Methods* methods;
     embedded::Board board=embedded::Board::none;
     std::vector<embedded::Body> bodies;
@@ -130,13 +132,18 @@ class Scanner {
         return i+1;
     }
 
-    // Limit lookahead to avoid scanning the rest of the file for comparisons.
-    Index angles(Index i,Index end) const {
+    // Bound lookahead on comparisons; only declaration callers opt in to
+    // TS object type bounds with nested brace groups.
+    Index angles(Index i,Index end,bool objectTypes=false) const {
         if (at(i)!="<") return i;
         int depth=0;
         for (Index j=i;j<end && j-i<128;++j) {
             if (at(j)=="<") ++depth;
             if (at(j)==">" && --depth==0) return j+1;
+            if (at(j)=="{" && objectTypes && next(j)>j+1 && next(j)<=end) {
+                j=next(j)-1;
+                continue;
+            }
             if (at(j)==";" || at(j)=="{") break;
         }
         return i;
@@ -605,6 +612,20 @@ class Scanner {
         return member_prefix()+path+String(at(j));
     }
 
+    // Constructors and destructors use the current class during construction.
+    bool dynamic_this(const Function& fn) const {
+        if (!hierarchy() || !fn.method || fn.owner.empty() || at(fn.name-1)=="~") return false;
+        auto owner=View(fn.owner);
+        owner.remove_suffix(1);
+        if (owner.substr(owner.rfind('.')+1)==at(fn.name)) return false;
+        for (auto i=fn.name;i && fn.name-i<32;) {
+            auto token=at(--i);
+            if (token=="{" || token=="}" || token==";" || token==":") break;
+            if (token=="static") return false;
+        }
+        return true;
+    }
+
     // Return a scoped dependency key even when the callee has not arrived yet.
     // Never search a different file globally by a bare method name.
     String lookup(const Function& fn, Index j) const {
@@ -630,8 +651,10 @@ class Scanner {
         if (fn.args.shadows.contains(name)) return {};
         // A local definition, including static, takes priority at binding time.
         if (c_source()) return "c:extern:"+String(name);
-        if (lang==Language::cpp && !fn.owner.empty())
+        if (lang==Language::cpp && !fn.owner.empty()) {
+            if (dynamic_this(fn)) return "cpp:this:"+fn.owner+String(name);
             return (embedded::sketch(file.path)?scope_key:"cpp:bare:")+fn.owner+String(name);
+        }
         if (lang==Language::go) return scope_key+String(name);
         return scope_key+fn.owner+String(name);
     }
@@ -916,7 +939,9 @@ class Scanner {
             if (open>=fn.end || at(open)!="(") continue;
             String key=go && at(j-1)=="." ? local_member(j,locals,fn.args) : lookup(fn,j);
             if (go && at(j-1)!="." && shadowed(at(j),locals)) key.clear();
-            if (lang==Language::cpp && at(j-1)=="*" && shadowed(at(j),locals)) key.clear();
+            if (cpp && (key.starts_with("cpp:this:") || at(j-1)=="*") && shadowed(at(j),locals))
+                key.clear();
+            if (c_source() && at(j-1)=="*" && shadowed(at(j),locals)) key.clear();
             if (cpp && key.empty()) key=local_member(j,locals,fn.args);
             if (cpp && key.empty()) key=temporary_member(j,locals,fn.args);
             if (hierarchy() && key.empty() && at(j-1)=="::") key=qualified_member(j,locals,fn.args);
@@ -930,12 +955,14 @@ class Scanner {
             } else if (!key.empty()) dependencies.emplace(symbol(key));
             // Even an anonymous caller can construct a public type from a header.
             if (temporary || (hierarchy() && (key.starts_with("cpp:bare:") ||
-                    key.starts_with("cpp:member:") || key.starts_with("cpp:poly:")))) {
+                    key.starts_with("cpp:this:") || key.starts_with("cpp:member:") || key.starts_with("cpp:poly:")))) {
                 dependencies.emplace("cpp:hierarchy");
                 dependencies.emplace("cpp:method:"+String(at(j)));
             }
-            if (cpp && key.starts_with("cpp:bare:")) {
+            if (cpp && (key.starts_with("cpp:bare:") || key.starts_with("cpp:this:"))) {
                 auto parent=key;
+                parent.replace(4,4,"bare");
+                dependencies.emplace(parent);
                 while (outer_cpp_key(parent)) {
                     charge(parent.size());
                     dependencies.emplace(parent);
@@ -1067,10 +1094,14 @@ class Scanner {
         if (script() && at(i)!=":") return none;
         if (lang==Language::java && at(i)!="throws") return none;
         Index limit=std::min(i+128,end);
+        Index functionArrow=none;
+        if (lang==Language::ts && at(i)==":" && at(i+1)=="(" && at(next(i+1))=="=>")
+            functionArrow=next(i+1);
         for (;i<limit;i=next(i)) {
             if (at(i)=="{") {
                 // A structural return type may itself contain properties,
                 // methods or further object types. Jump to its paired brace.
+                if (lang==Language::go && (at(i-1)=="struct" || at(i-1)=="interface")) continue;
                 if (script() && (at(i-1)==":" || at(i-1)=="|" || at(i-1)=="&" ||
                                  at(i-1)=="<" || at(i-1)==",")) continue;
                 return i;
@@ -1078,6 +1109,7 @@ class Scanner {
             // A semicolon-free macro before a namespace has no function body.
             // Leave the namespace brace and its declarations to scope().
             if (lang==Language::cpp && !c_source() && at(i)=="namespace") break;
+            if (i==functionArrow) continue;
             if (at(i)==";" || at(i)=="=" || at(i)=="=>" || at(i)=="}" || at(i)=="func") break;
         }
         return none;
@@ -1136,44 +1168,95 @@ class Scanner {
         provides.insert("cpp:hierarchy");
     }
 
-    // Support a simple nominal base, possibly namespace-qualified. Multiple
-    // bases, template specializations and elaborate attributes are opaque.
-    void cpp_class(Index i,Index body,const String& scope,const String& owner) {
+    // In an elaborated type such as "struct S value {}", the second name
+    // denotes an object. The base clause or class-virt-specifier disambiguates.
+    Index cpp_class_name(Index first,Index body) const {
+        auto name=first;
+        while (name-first<8 && word(name+1) && at(name+1)!="final") {
+            auto decoration=at(name);
+            if (!std::all_of(decoration.begin(),decoration.end(),[](char c){
+                return (c>='A' && c<='Z') || digit(c) || c=='_';
+            })) return first;
+            ++name;
+        }
+        return name+1<body && (at(name+1)==":" || at(name+1)=="final") ? name : first;
+    }
+
+    // File-local macro definitions and undefinitions override indexed evidence.
+    MacroForm local_macro(Index use) const {
+        auto it=std::lower_bound(local_macros.begin(),local_macros.end(),use,
+            [](const auto& item,Index index){return item.first<index;});
+        return it!=local_macros.end() && it->first==use ? it->second : MacroForm::unknown;
+    }
+
+    struct Base {
+        Index name=none;
+        String qualified,wrapper;
+    };
+
+    // Extract one nominal base without changing the original token coordinates.
+    // A wrapper may expose the entire base specifier, or only its type name.
+    Base cpp_base(Index first,Index end) const {
+        auto skip_access=[&](Index i) {
+            while (i<end && (at(i)=="public" || at(i)=="protected" ||
+                             at(i)=="private" || at(i)=="virtual")) ++i;
+            return i;
+        };
+        auto i=skip_access(first);
+        Base base;
+        if (word(i) && at(i+1)=="(") {
+            auto shape=local_macro(i);
+            if (next(i+1)!=end || shape==MacroForm::opaque) return {};
+            if (shape==MacroForm::identity) base.wrapper='=';
+            base.wrapper+=at(i);
+            --end;
+            i=skip_access(i+2);
+        }
+        bool absolute=at(i)=="::";
+        if (absolute) ++i;
+        while (i<end && word(i)) {
+            base.name=i;
+            if (base.qualified.size()+at(i).size()>4096) return {};
+            base.qualified+=String(at(i++))+".";
+            if (i>=end || at(i)!="::") break;
+            ++i;
+            if (i==end) return {};
+        }
+        if (base.name==none || i!=end) return {};
+        if (!absolute && base.qualified.find('.')==base.qualified.size()-1)
+            base.qualified.insert(0,1,'?');
+        return base;
+    }
+
+    // Emit one class and defer validation of indexed base wrappers to binding.
+    void cpp_class(Index i,Index name,Index body,const String& owner) {
         if (at(i-1)=="enum" || (at(i)!="class" && at(i)!="struct")) return;
-        auto k=i+2;
+        auto k=name+1;
         bool final=at(k)=="final";
         if (final) ++k;
-        String parent;
-        Index base=none;
+        Base base;
         if (at(k)==":") {
-            ++k;
-            while (at(k)=="public" || at(k)=="protected" || at(k)=="private" || at(k)=="virtual") ++k;
-            bool absolute=at(k)=="::";
-            if (absolute) ++k;
-            while (k<body && word(k)) {
-                base=k;
-                if (parent.size()+at(k).size()>4096) return;
-                parent+=String(at(k++))+".";
-                if (k>=body || at(k)!="::") break;
-                ++k;
-            }
-            if (base==none || k!=body) return;
-            if (!absolute && parent.find('.')==parent.size()-1) parent=scope+parent;
+            base=cpp_base(k+1,body);
+            if (base.name==none) return;
             cpp_derived.insert(owner);
+            k=body;
         }
         if (k!=body) return;
-        const auto& name=ts[i+1];
+        const auto& token=ts[name];
         Id id=Id(facts.nodes.size());
-        charge(file.path.size()+name.text.size()+owner.size()+96);
-        facts.nodes.push_back({file.path,name.line,name.column,String(name.text),String(at(i)),
+        charge(file.path.size()+token.text.size()+owner.size()+96);
+        facts.nodes.push_back({file.path,token.line,token.column,String(token.text),String(at(i)),
                                owner.substr(0,owner.size()-1),provider});
-        hierarchy_record("cpp:type:"+String(final?"2":"0")+owner+"|"+parent,id);
-        if (base==none) return;
+        auto key="cpp:type:"+String(final?"2":"0")+owner+"|"+base.qualified;
+        if (!base.wrapper.empty()) key+="|"+base.wrapper;
+        auto line=base.name==none ? 0 : ts[base.name].line;
+        hierarchy_record(key,id,line,line);
+        if (base.name==none) return;
         dependencies.insert("cpp:hierarchy");
         references.number(id);
-        references.number(ts[base].line);
-        references.number(ts[base].column);
-        references.text(at(base));
+        references.number(ts[base.name].line);
+        references.number(ts[base.name].column);
+        references.text(at(base.name));
         references.text("cpp:parent:"+owner);
         references.number(0);
     }
@@ -1187,7 +1270,13 @@ class Scanner {
         if (end-open>128) return {};
         for (Index start=open+1;start<end;) {
             Index last=start;
-            while (last<end && at(last)!="," && at(last)!="=") ++last;
+            while (last<end && at(last)!="," && at(last)!="=") {
+                if (at(last)=="<") {
+                    auto after=angles(last,end);
+                    if (after==last) return {};
+                    last=after;
+                } else ++last;
+            }
             auto stop=last;
             bool named=false;
             for (auto k=start;k+1<last;++k)
@@ -1195,7 +1284,8 @@ class Scanner {
             if (named && word(last-1) && at(last-2)!="::" && !modifiers.contains(at(last-1))) --stop;
             for (auto k=start;k<stop;++k) {
                 auto s=at(k);
-                if (!word(k) && s!="::" && s!="*" && s!="&") return {};
+                if (!word(k) && s!="::" && s!="*" && s!="&" && s!="<" && s!=">" && s!=",")
+                    return {};
                 if (shape.size()+s.size()>2048) return {};
                 shape+=s;
                 shape+=' ';
@@ -1307,11 +1397,17 @@ class Scanner {
             name=i+1;
             if (at(name)=="(") {
                 Index finish=ts[name].mate;
-                if (name+2>=finish || !word(name+1)) return i;
-                fn.self=at(name+1);
-                Index type=name+2;
+                if (name+1>=finish) return i;
+                Index type=name+1;
+                if (word(type) && (word(type+1) || at(type+1)=="*")) {
+                    fn.self=at(type);
+                    ++type;
+                }
                 if (at(type)=="*") ++type;
                 if (!word(type)) return i;
+                Index tail=type+1;
+                if (at(tail)=="[") tail=next(tail);
+                if (tail!=finish) return i;
                 fn.owner=String(at(type))+".";
                 fn.method=true;
                 name=finish+1;
@@ -1336,7 +1432,7 @@ class Scanner {
                                          "__attribute__","__declspec","alignof","typeof","do"};
         if (lang==Language::cpp && non_functions.contains(at(name))) return i;
         fn.name=name;
-        Index open=angles(name+1,end);
+        Index open=angles(name+1,end,lang==Language::ts);
         if (lang==Language::go && at(open)=="[") open=next(open);
         if (at(open)!="(") return i;
         if (lang==Language::cpp && return_macro(name,open,end)) return i;
@@ -1426,13 +1522,17 @@ class Scanner {
             // In C, "struct T *f(...)" is a return type. Its brace starts f.
             if (!c_source() && lang!=Language::go && types.contains(at(i)) && word(i+1)) {
                 Index j=i+2;
-                while (j<end && j-i<128 && at(j)!="{" && at(j)!=";" && at(j)!="=") j=next(j);
+                while (j<end && j-i<128 && at(j)!="{" && at(j)!=";" && at(j)!="=") {
+                    auto after=lang==Language::ts ? angles(j,end,true) : j;
+                    j=after>j ? after : next(j);
+                }
                 if (j<end && at(j)=="{") {
-                    String name=owner+String(at(i+1))+".";
+                    auto declaration=cpp && (at(i)=="class" || at(i)=="struct") ? cpp_class_name(i+1,j) : i+1;
+                    String name=owner+String(at(declaration))+".";
                     if (lang==Language::cpp) {
                         charge(name.size());
                         cpp_owners.insert(name);
-                        if (hierarchy()) cpp_class(i,j,owner,name);
+                        if (hierarchy()) cpp_class(i,declaration,j,name);
                     }
                     auto outer=std::move(public_owners);
                     auto saved_fields=std::move(fields);
@@ -1471,17 +1571,27 @@ public:
         ts(tokenize(input.text,lang,cache)),config(project),methods(cache) {
         if (aliases.empty()) return;
         size_t i=0;
-        for (auto& token:ts) {
+        for (Index j=0;j<ts.size();++j) {
+            auto& token=ts[j];
             while (i<aliases.size() && std::tie(aliases[i].line,aliases[i].column)<std::tie(token.line,token.column)) ++i;
             if (i==aliases.size()) break;
             const auto& alias=aliases[i];
-            if (alias.line==token.line && alias.column==token.column && !alias.name.empty()) token.text=alias.name;
+            if (alias.line!=token.line || alias.column!=token.column) continue;
+            if (!alias.name.empty()) token.text=alias.name;
+            if (alias.macro!=MacroForm::unknown) local_macros.emplace_back(j,alias.macro);
         }
     }
 
     // Sort dependency keys to make updates independent of hash iteration order.
-    Facts run(embedded::Board target=embedded::Board::none) {
+    Facts run(embedded::Board target=embedded::Board::none,const std::vector<MacroSignature>& macros={}) {
         board=target;
+        for (const auto& macro:macros) {
+            charge(macro.name.size()+32);
+            declarations.number(unlimited);
+            declarations.text("cpp:macro:"+macro.name);
+            declarations.text(macro.form==MacroForm::identity ? "identity" : "opaque");
+        }
+        if (!macros.empty()) provides.insert("cpp:hierarchy");
         context();
         if (lang==Language::go) go_results();
         scope(0,ts.size(),{},false,0);
@@ -1507,6 +1617,8 @@ class Binder final : public Resolver {
     std::unordered_set<Id> protocols;
     std::unordered_map<String,String> forwarders;
     CppHierarchy hierarchy;
+    struct GoVariant { Id count; String path; };
+    std::map<Id,GoVariant> go_variants;
 
     // Stop at the first declared scope, even if its overloads do not fit.
     // Unnamed namespaces and static helpers are visible only in this file.
@@ -1528,6 +1640,11 @@ class Binder final : public Resolver {
     String imported_cpp(View path,View encoded,Site& site) const {
         Reader groups{encoded};
         auto direct=groups.text();
+        String implicit;
+        if (direct.starts_with("cpp:this:")) {
+            implicit="cpp:bare:"+String(direct.substr(9));
+            direct=implicit;
+        }
         String local=direct.starts_with("cpp:bare:") ? cpp_target(path,direct,site.name) : String(direct);
         if (index.contains(local)) return local;
         String match;
@@ -1609,6 +1726,62 @@ class Binder final : public Resolver {
         return found;
     }
 
+    // GOOS file suffixes are implicit build constraints. Fold the documented
+    // port aliases so that their overlapping suffixes never justify a choice.
+    static View go_file_os(View file) {
+        static const Names systems{"aix","android","darwin","dragonfly","freebsd","illumos","ios",
+            "js","linux","netbsd","openbsd","plan9","solaris","wasip1","windows"};
+        static const Names architectures{"386","amd64","arm","arm64","loong64","mips","mipsle",
+            "mips64","mips64le","ppc64","ppc64le","riscv64","s390x","wasm"};
+        if (!file.ends_with(".go")) return {};
+        file.remove_suffix(3);
+        file.remove_prefix(file.rfind('/')+1);
+        if (file.ends_with("_test")) file.remove_suffix(5);
+        auto split=file.rfind('_');
+        if (split==View::npos || !split) return {};
+        auto os=file.substr(split+1);
+        if (architectures.contains(os)) {
+            file=file.substr(0,split);
+            split=file.rfind('_');
+            if (split==View::npos || !split) return {};
+            os=file.substr(split+1);
+        }
+        if (os=="android") return "linux";
+        if (os=="ios") return "darwin";
+        if (os=="illumos") return "solaris";
+        return systems.contains(os) ? os : View{};
+    }
+
+    // A local Go definition can only win if all other matching declarations
+    // belong to mutually exclusive OS files. Ordinary duplicate definitions,
+    // aliases, shared files and user-defined build tags still abstain.
+    Id go_platform_target(View path,View key,Id arity) const {
+        auto os=go_file_os(path);
+        if (os.empty()) return unlimited;
+        auto entry=index.find(String(key));
+        if (entry==index.end()) return unlimited;
+        Id found=unlimited;
+        size_t budget=64;
+        for (Id position=entry->second;position!=unlimited;position=candidates[position].next) {
+            if (!budget--) return unlimited;
+            auto candidate=candidates[position];
+            if (arity<candidate.minimum || arity>candidate.maximum) continue;
+            auto owner=go_variants.upper_bound(candidate.id);
+            if (owner==go_variants.begin()) return unlimited;
+            --owner;
+            if (candidate.id-owner->first>=owner->second.count) return unlimited;
+            const auto& file=owner->second.path;
+            if (file==path) {
+                if (found!=unlimited) return unlimited;
+                found=candidate.id;
+            } else {
+                auto other=go_file_os(file);
+                if (other.empty() || other==os) return unlimited;
+            }
+        }
+        return found;
+    }
+
     // A local declaration shadows imports. Otherwise every explicitly
     // imported file competes on equal terms, regardless of stream order.
     void bind_document(View data,Id caller,Site site,Graph& graph) const {
@@ -1644,13 +1817,20 @@ class Binder final : public Resolver {
 
 public:
     // Own keys after the file's cache buffer is released.
-    void add(View,Id base,const Facts& file) override {
+    void add(View path,Id base,const Facts& file) override {
+        if (extra_provider(path)=="native-cpp") hierarchy.file(path,file.modules);
+        if (!file.nodes.empty() && !go_file_os(path).empty())
+            go_variants.emplace(base,GoVariant{Id(file.nodes.size()),String(path)});
         Reader input{file.declarations};
         while (!input.empty()) {
             Id id=input.number();
             String key(input.text());
             if (id==unlimited) {
                 auto remote=input.text();
+                if (key.starts_with("cpp:macro:")) {
+                    hierarchy.macro(path,View(key).substr(10),remote);
+                    continue;
+                }
                 bool script=key.starts_with("shell:include:") && remote=="shell:library";
                 bool alias=key.starts_with("es:export:") && remote.starts_with("es:export:");
                 if (!alias && !script) throw std::runtime_error("invalid export alias");
@@ -1661,7 +1841,7 @@ public:
             Id lo=input.number(),hi=input.number();
             if (id>=file.nodes.size() || id>=unlimited-base || lo>hi || key.empty())
                 throw std::runtime_error("invalid function fact");
-            if (hierarchy.add(key,base+id,lo,hi)) continue;
+            if (hierarchy.add(path,key,base+id,lo,hi)) continue;
             if (candidates.size()>=unlimited) throw std::length_error("too many overloads");
             if (key.starts_with("swift:base:") && file.nodes[id].kind=="protocol")
                 protocols.insert(base+id);
@@ -1690,12 +1870,19 @@ public:
                 }
                 continue;
             }
+            // Imported names may shadow the implicit object. Preserve the lexical
+            // import resolution path without deriving virtual receiver candidates.
             if (key.starts_with("cpp:") && hierarchy.bind(path,key,arity,caller,site,graph,
                 [&](const String& name){ return index.contains(name); },
                 [&](const String& name,Site& position){ return target(name,arity,position); })) continue;
             if (key.starts_with("cpp:poly:")) {
                 local="cpp:member:"+String(key.substr(9));
                 key=local;
+            }
+            String bare;
+            if (key.starts_with("cpp:this:")) {
+                bare="cpp:bare:"+String(key.substr(9));
+                key=bare;
             }
             if (key.starts_with("cpp:using:")) {
                 local=imported_cpp(path,key.substr(sizeof("cpp:using:")-1),site);
@@ -1721,6 +1908,8 @@ public:
                 continue;
             }
             Id id=target(key,arity,site);
+            if (id==unlimited && site.reason=="ambiguous" && key.starts_with("native-go:"))
+                id=go_platform_target(path,key,arity);
             // An absent or ambiguous hardware label is not an unresolved call.
             if (key.starts_with("net:") && id==unlimited) continue;
             if (id==unlimited) graph.nodes[caller].unresolved.push_back(std::move(site));
@@ -1788,8 +1977,8 @@ std::string extra_provider(std::string_view path) {
 
 // Context and aliases live only for the lexical pass.
 Facts scan_contextual(const File& file,const Project& project,const std::vector<Alias>& aliases,Methods* methods,
-                      const std::vector<Include>& includes) {
-    try { return extra::Scanner(file,&project,aliases,methods).run(embedded::detect(file.path,includes)); }
+                      const std::vector<Include>& includes,const std::vector<MacroSignature>& macros) {
+    try { return extra::Scanner(file,&project,aliases,methods).run(embedded::detect(file.path,includes),macros); }
     catch (const extra::Invalid&) {
         Facts failed;
         failed.errors=1;

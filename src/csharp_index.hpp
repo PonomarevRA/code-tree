@@ -9,6 +9,7 @@ struct Parameter {
     View name;
     String type;
     bool optional, extension, variadic;
+    unsigned passing=0;
 };
 
 // A field or property can supply a receiver type without becoming a graph node.
@@ -28,6 +29,18 @@ struct Method {
     Names generics;
     Id local_block=0;
     bool has_block_locals=false;
+    unsigned slot_flags=0;
+    String explicit_type{};
+};
+
+enum SlotFlag : unsigned { virtual_slot=1, override_slot=2, sealed_slot=4, abstract_slot=8, protected_access=16, public_access=32 };
+enum TypeFlag : unsigned { interface_type=1, sealed_type=2, abstract_type=4, value_type=8 };
+
+struct TypeDeclaration {
+    Id id;
+    String name;
+    unsigned flags;
+    std::vector<String> parameters,bases;
 };
 
 // Connect a qualified type or namespace with the next declared name.
@@ -46,6 +59,16 @@ struct Unit {
     Names type_names;
     std::map<String,std::map<View,Field>> fields;
     std::unordered_map<View,std::vector<Index>> local_blocks{};
+    std::vector<TypeDeclaration> types{};
+    std::map<String,String,std::less<>> aliases{};
+
+    // Expand a using alias only where it occupies the leading type name.
+    String type_spelling(String text) const {
+        auto end=text.find_first_of(".<[?");
+        auto alias=aliases.find(View(text).substr(0,end));
+        if (alias==aliases.end() || alias->second.empty()) return text;
+        return alias->second+(end==none ? String{} : text.substr(end));
+    }
 
     // Nested blocks may independently declare the same name. Select the
     // innermost brace that encloses this site, including forward references.
@@ -111,8 +134,14 @@ struct Unit {
             bool receiver = at(i) == "this";
             bool variadic = at(i) == "params";
             if (variadic) ++i;
-            while (i < eq && modifiers.contains(at(i))) ++i;
-            if (i+1 < eq) result.push_back({at(eq-1), join(i,eq-1), eq < limit, receiver,variadic});
+            unsigned passing=0;
+            while (i < eq && modifiers.contains(at(i))) {
+                if (at(i)=="ref") passing=1;
+                if (at(i)=="in") passing=2;
+                if (at(i)=="out") passing=3;
+                ++i;
+            }
+            if (i+1 < eq) result.push_back({at(eq-1),type_spelling(join(i,eq-1)),eq<limit,receiver,variadic,passing});
             i = limit+1;
         }
         return result;
@@ -234,6 +263,17 @@ class Declarations {
         }
         Method entry{id,owner,label,std::move(args),begin,limit,parent,ctor,explicit_member,
                      is_static,visible,{},Id(local_block)};
+        if (parent==none && !ctor && !is_static) {
+            if (in_interface || u.stop(first,name,{"virtual"})<name) entry.slot_flags|=virtual_slot;
+            if (u.stop(first,name,{"override"})<name) entry.slot_flags|=override_slot;
+            if (u.stop(first,name,{"sealed"})<name) entry.slot_flags|=sealed_slot;
+            if (u.stop(first,name,{"protected"})<name && u.stop(first,name,{"private"})==name)
+                entry.slot_flags|=protected_access;
+            if (in_interface || u.stop(first,name,{"public"})<name) entry.slot_flags|=public_access;
+            if ((in_interface && u.at(body)==";") || u.stop(first,name,{"abstract"})<name)
+                entry.slot_flags|=abstract_slot|virtual_slot;
+            if (explicit_member && name>=2) entry.explicit_type=u.type_spelling(String(u.at(name-2)));
+        }
         for (Index i = name+2; i < open; ++i)
             if (word(u.at(i))) entry.generics.insert(u.at(i));
         Index index = u.methods.size();
@@ -273,12 +313,46 @@ class Declarations {
         }
     }
 
+    // A tuple inside a closed generic return type is not a parameter list.
+    Index member_header(Index i,Index end,const Names& markers) const {
+        while (i<end && !markers.contains(u.at(i))) {
+            auto after=u.angles(i,end);
+            i=after>i ? after : u.next(i);
+        }
+        return std::min(i,end);
+    }
+
     // Generic method names precede type parameters, not the opening parenthesis.
     Index method_name(Index first, Index open) const {
         if (u.at(open-1) != ">") return open-1;
         for (Index i = first; i < open; ++i)
             if (u.at(i) == "<" && u.angles(i,open) == open) return i-1;
         return none;
+    }
+
+    // Retain the lexical owner and type arguments needed by cross-file binding.
+    void capture_type(Id id,Index first,Index key,Index name,Index body,String full,View kind) {
+        unsigned flags=0;
+        if (kind=="interface") flags|=interface_type|abstract_type;
+        if (kind=="struct" || kind=="enum" || (kind=="record" && u.at(key+1)=="struct"))
+            flags|=value_type|sealed_type;
+        if (u.stop(first,key,{"sealed","static"})<key) flags|=sealed_type;
+        if (u.stop(first,key,{"abstract"})<key) flags|=abstract_type;
+        TypeDeclaration type{id,std::move(full),flags,{},{}};
+        auto begin=u.angles(name+1,body);
+        for (auto i=name+2; i+1<begin; ++i)
+            if (word(u.at(i)) && u.at(i)!="in" && u.at(i)!="out") type.parameters.emplace_back(u.at(i));
+        if (u.at(begin)=="(") begin=u.next(begin);
+        if (u.at(begin)==":") {
+            auto end=u.stop(begin+1,body,{"where"});
+            for (auto part=begin+1; part<end;) {
+                auto next=u.comma(part,end);
+                auto tail=u.stop(part,next,{"("});
+                if (part<tail) type.bases.push_back(u.type_spelling(u.join(part,tail)));
+                part=next+1;
+            }
+        }
+        u.types.push_back(std::move(type));
     }
 
 public:
@@ -299,12 +373,25 @@ public:
                 for (Index j=i+1;valid && j<semi;++j)
                     valid=((j-i)%2==1) ? word(u.at(j)) : u.at(j)==".";
                 if (valid) u.imports.insert(u.join(i+1,semi));
+                else if (i+3<semi && word(u.at(i+1)) && u.at(i+2)=="=") {
+                    // Unknown or conflicting aliases cannot select another same-named type.
+                    auto alias=u.join(i+3,semi);
+                    auto [it,inserted]=u.aliases.try_emplace(String(u.at(i+1)),alias);
+                    if (!inserted && it->second!=alias) it->second.clear();
+                }
                 i = semi+1;
                 continue;
             }
-            Index key = u.stop(i,end,header);
+            Index key = member_header(i,end,header);
             if (key == end) break;
             View kind = u.at(key);
+            // A tuple return type ends before the method name and its parameter list.
+            if (kind=="(") {
+                auto name=u.next(key);
+                if (u.at(name)=="?") ++name;
+                auto open=u.angles(name+1,end);
+                if (name<end && open<end && word(u.at(name)) && u.at(open)=="(") key=open;
+            }
             Index body = u.stop(key,end,{"{",";","=>"});
             if (kind == "namespace" || types.contains(kind)) {
                 Index name = key+1;
@@ -315,7 +402,8 @@ public:
                 if (full.size() > 4096) throw std::invalid_argument("C# owner name too long");
                 if (kind != "namespace") {
                     u.type_names.insert(u.at(name));
-                    emit(name,kind,full);
+                    auto id=emit(name,kind,full);
+                    capture_type(id,i,key,name,body,full,kind);
                     if ((kind=="class" || kind=="struct" || kind=="record") &&
                         u.stop(i,key,{"static"})==key)
                         primary(name,body,full,kind=="record",u.stop(i,key,{"abstract"})==key);
