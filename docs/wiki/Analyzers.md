@@ -2,7 +2,7 @@
 
 [Home](Home.md) · [Русский](Analyzers-RU.md)
 
-Choose the smallest analysis mode that answers your question.
+See the [language compatibility matrix](../language-support.md) for native graph facts and optional Tree-sitter packs. Choose the smallest analysis mode that answers your question.
 
 | Need | Entry point |
 |---|---|
