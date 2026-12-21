@@ -2,7 +2,7 @@
 
 **Code Tree builds a local call and dependency graph from source code.** Use the C++20 CLI or C API to find callers, follow a path, and see which symbols a change can reach. The native build reads a directory or a stream of files without a model, database server, or project build.
 
-[Русский](README.ru.md) · [Quickstart](#try-it-locally) · [Choose a mode](#choose-a-mode) · [Language support](#language-support) · [Graph examples](docs/gallery/README.md) · [C API](include/code_tree.h) · [Cite](CITATION.cff) · [MIT](LICENSE)
+[Русский](README.ru.md) · [Quickstart](#try-it-locally) · [Choose a mode](#choose-a-mode) · [Language support](#language-support) · [Graph examples](docs/gallery/README.md) · [Atlas and MCP](#code-atlas-and-mcp) · [C API](include/code_tree.h) · [Cite](CITATION.cff) · [MIT](LICENSE)
 
 ## Which overload does this call reach?
 
@@ -87,6 +87,12 @@ printf '%s' 'SELECT id FROM products WHERE id = 42' | out/native/code-tree detec
 Use `stats` to check unresolved sites and provider error counts. `verify` checks snapshot integrity. Actual targets at runtime can differ when dispatch is dynamic or source and build inputs are incomplete. [Report a graph issue](CONTRIBUTING.md#report-a-graph-issue) with a small synthetic input and the expected source, call site and target. A graph can include source paths, identifiers and optional documentation.
 
 For Python module calls, build with `--semantic`. Rebuild a semantic Python snapshot created before module call facts before using it as the base of an update. Existing graphs remain queryable.
+
+## Code Atlas and MCP
+
+[Code Atlas](https://github.com/PonomarevRA/code-atlas) integrates Code Tree as the default graph provider in its macOS and Linux standalone builds. Atlas reads the native graph via the C API and uses streamed, incremental indexing to update maps. Its desktop and browser interfaces display the published graph.
+
+Connect an agent through [Atlas MCP setup](https://github.com/PonomarevRA/code-atlas/blob/main/docs/install.en.md#4-connect-a-local-agent-through-mcp). Atlas supplies `list_projects`, `search_nodes`, `describe_node` and `get_neighbors` for published maps, and `ensure_checkout_map` for temporary checkout analysis on a host connection. Follow the [Python call walkthrough](https://github.com/PonomarevRA/code-atlas/blob/main/README.en.md#example--follow-a-python-call-through-mcp) to query a real Code Tree edge from an MCP client.
 
 ## Build and verify
 
