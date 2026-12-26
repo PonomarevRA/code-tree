@@ -50,7 +50,7 @@ public:
         auto& [path,unit]=entry;
         bool imports=false;
         for (auto& key:unit.needs) {
-            if (key.starts_with("shell:include:")) return false;
+            if (key.starts_with("shell:include:") || key.starts_with("science:scope:")) return false;
             if (key.starts_with("es:export:")) imports=true;
         }
         if (!imports && facts.modules.empty() && facts.objects.empty()) return true;

@@ -9,7 +9,10 @@
 #include "lisp.hpp"
 #include "hdl.hpp"
 #include "design.hpp"
+#include "ir/listings.hpp"
 #include "wire.hpp"
+#include "proof/index.hpp"
+#include "scientific_index.hpp"
 #include <map>
 #include <algorithm>
 #include <filesystem>
@@ -1610,13 +1613,16 @@ public:
 struct Match { Id id,minimum,maximum,next; };
 
 class Binder final : public Resolver {
+    proofs::Index lean;
     // Store one ordinal per spelling and append overloads to a shared table.
     // Most names have one candidate and need no separate vector allocation.
     std::unordered_map<String,Id> index;
     std::vector<Match> candidates;
     std::unordered_set<Id> protocols;
+    std::unordered_set<Id> rattle_constructors;
     std::unordered_map<String,String> forwarders;
     CppHierarchy hierarchy;
+    science::Index publications;
     struct GoVariant { Id count; String path; };
     std::map<Id,GoVariant> go_variants;
 
@@ -1668,6 +1674,47 @@ class Binder final : public Resolver {
         return match;
     }
 
+    // A re-export can rename a function or the receiver of a method.
+    // Preserve the exact member through an owner rename. Cycles, collisions
+    // and excessive chains never choose a candidate by insertion order.
+    String rattle_target(View key,Site& site) const {
+        constexpr View route="rattle:route:",function="rattle:fn:",type="uses:rattle:type:";
+        bool call=key.starts_with(function);
+        View name=key.substr(call?function.size():type.size());
+        String item(route);
+        View member;
+        if (call) {
+            auto split=name.rfind("::");
+            if (split==View::npos) return {};
+            auto owner=name.substr(0,split);
+            if (!owner.empty()) item.append(owner).push_back('/');
+            item.append(name.substr(split+2));
+            if (!forwarders.contains(item)) {
+                item.assign(route).append(owner);
+                member=name.substr(split);
+            }
+        } else item.append(name);
+
+        for (unsigned depth=0;;++depth) {
+            auto hit=forwarders.find(item);
+            if (hit==forwarders.end()) {
+                if (!depth) return {};
+                break;
+            }
+            if (hit->second.empty() || depth>=12) {
+                site.reason="ambiguous";
+                return {};
+            }
+            item=hit->second;
+        }
+        View destination=View(item).substr(route.size());
+        if (!call) return String(type)+String(destination);
+        if (!member.empty()) return String(function)+String(destination)+String(member);
+        auto slash=destination.rfind('/');
+        View owner=slash==View::npos?View{}:destination.substr(0,slash);
+        return String(function)+String(owner)+"::"+String(destination.substr(slash+1));
+    }
+
     // Do not break ties by declaration order. Overly broad buckets stay unknown.
     Id target(View key,Id arity,Site& site) const {
         if (key.empty()) return unlimited;
@@ -1693,6 +1740,11 @@ class Binder final : public Resolver {
             if (source->second.empty()) { site.reason="ambiguous"; return unlimited; }
         }
         auto it=index.find(String(key));
+        if (it==index.end() && !forwarders.empty() &&
+            (key.starts_with("rattle:fn:") || key.starts_with("uses:rattle:type:"))) {
+            auto remote=rattle_target(key,site);
+            if (!remote.empty()) it=index.find(remote);
+        }
         if (it==index.end() && key.starts_with("es:export:")) {
             // Keep the member suffix intact through aliases. A bounded walk
             // also terminates cycles of otherwise valid re-export declarations.
@@ -1821,6 +1873,7 @@ public:
         if (extra_provider(path)=="native-cpp") hierarchy.file(path,file.modules);
         if (!file.nodes.empty() && !go_file_os(path).empty())
             go_variants.emplace(base,GoVariant{Id(file.nodes.size()),String(path)});
+        Id module=path.ends_with(".lean") && !file.nodes.empty()?lean.file(path):unlimited;
         Reader input{file.declarations};
         while (!input.empty()) {
             Id id=input.number();
@@ -1833,7 +1886,8 @@ public:
                 }
                 bool script=key.starts_with("shell:include:") && remote=="shell:library";
                 bool alias=key.starts_with("es:export:") && remote.starts_with("es:export:");
-                if (!alias && !script) throw std::runtime_error("invalid export alias");
+                bool rattle=key.starts_with("rattle:route:") && remote.starts_with("rattle:route:");
+                if (!alias && !script && !rattle) throw std::runtime_error("invalid export alias");
                 auto [it,added]=forwarders.emplace(key,remote);
                 if (!added) it->second.clear();
                 continue;
@@ -1841,10 +1895,23 @@ public:
             Id lo=input.number(),hi=input.number();
             if (id>=file.nodes.size() || id>=unlimited-base || lo>hi || key.empty())
                 throw std::runtime_error("invalid function fact");
+            if (key.starts_with("science:")) {
+                publications.add(path,View(key).substr(8),base+id);
+                continue;
+            }
+            if (module!=unlimited && key.starts_with("lean:")) {
+                lean.add(module,base+id,key,file.nodes[id].name);
+                continue;
+            }
             if (hierarchy.add(path,key,base+id,lo,hi)) continue;
             if (candidates.size()>=unlimited) throw std::length_error("too many overloads");
             if (key.starts_with("swift:base:") && file.nodes[id].kind=="protocol")
                 protocols.insert(base+id);
+            // Tuple structs and variants share call syntax with functions.
+            // A pattern may destructure them without executing any call.
+            if (key.starts_with("rattle:fn:") &&
+                (file.nodes[id].kind=="rattle-variant" || file.nodes[id].kind=="struct"))
+                rattle_constructors.insert(base+id);
             auto head=index.try_emplace(std::move(key),unlimited).first;
             candidates.push_back({base+id,lo,hi,head->second});
             head->second=Id(candidates.size()-1);
@@ -1852,7 +1919,9 @@ public:
     }
 
     // Preserve local callers and global target IDs across arbitrary file order.
-    void bind(View path,Id,const Facts& file,Graph& graph) const override {
+    void bind(View path,Id base,const Facts& file,Graph& graph) const override {
+        science::Visibility document;
+        proofs::Lookup lookup(lean,base);
         Reader input{file.references};
         while (!input.empty()) {
             Id caller=input.number();
@@ -1903,9 +1972,26 @@ public:
             bool callback=key.starts_with("callback:sketch:");
             if (callback) key.remove_prefix(sizeof("callback:")-1);
             if (caller>=graph.nodes.size()) throw std::runtime_error("invalid call fact");
+            if (key.starts_with("science:")) {
+                publications.bind(document,path,key.substr(8),caller,std::move(site),graph);
+                continue;
+            }
+            if (key.starts_with("lean:")) {
+                lookup.bind(path,key,caller,std::move(site),graph);
+                continue;
+            }
             if (key.starts_with("doc:")) {
                 bind_document(key.substr(4),caller,std::move(site),graph);
                 continue;
+            }
+            // An AnTT library import needs both a public declaration and
+            // an accessible path. Keep inaccessible sites visible as misses.
+            if (key.starts_with("antt:guard:")) {
+                Reader guards{key.substr(sizeof("antt:guard:")-1)};
+                key=guards.text();
+                while (!guards.empty()) {
+                    if (index.contains(String(guards.text()))) key={};
+                }
             }
             Id id=target(key,arity,site);
             if (id==unlimited && site.reason=="ambiguous" && key.starts_with("native-go:"))
@@ -1929,6 +2015,8 @@ public:
                 else if (key.starts_with("derives:")) site.reason="derives";
                 else if (key.starts_with("reads:")) site.reason="reads";
                 else if (key.starts_with("writes:")) site.reason="writes";
+                else if (key.starts_with("rattle:fn:") && rattle_constructors.contains(id))
+                    site.reason="uses";
                 else if (key.starts_with("uses:")) site.reason="uses";
                 else if (key.starts_with("contains:")) site.reason="contains";
                 else if (key.starts_with("links:")) site.reason="links";
@@ -1952,6 +2040,7 @@ std::string extra_provider(std::string_view path) {
     if (auto name=design_provider(path); !name.empty()) return name;
     if (path.ends_with(".pio")) return "native-pio";
     if (auto provider=template_provider(path); !provider.empty()) return provider;
+    if (auto provider=ir::listing_provider(path); !provider.empty()) return provider;
     if (auto provider=ir_provider(path); !provider.empty()) return provider;
     if (auto provider=document_provider(path); !provider.empty()) return provider;
     if (path.ends_with(".mm")) return "native-objc";
@@ -1994,6 +2083,7 @@ Facts scan_extra(const File& file) {
     if (!design_provider(file.path).empty()) return scan_design(file);
     if (file.path.ends_with(".pio")) return embedded::pio(file);
     if (!template_provider(file.path).empty()) return scan_template(file);
+    if (auto provider=ir::listing_provider(file.path); !provider.empty()) return ir::scan_listing(file,provider);
     if (!ir_provider(file.path).empty()) return scan_ir(file);
     if (!document_provider(file.path).empty()) return scan_document(file);
     if (file.path.ends_with(".metal") || objective_c(file)) return scan_apple(file);

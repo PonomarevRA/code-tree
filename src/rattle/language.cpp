@@ -46,42 +46,73 @@ class Scanner:private Tokens {
         return id;
     }
 
+    // The compiler requires a named parent for 'super'. Preserve an invalid
+    // path above a known crate root. No indexed source may begin with '../'.
+    String super_path(View path) const {
+        if (path==".." || (path==crate && (crate=="src" || crate.ends_with("/src"))))
+            return "..";
+        return parent(path);
+    }
+
     // A path's leading component may be a renamed import. Do not strip a
     // failed qualifier and then try a same-named function in this file.
     String resolve(const Scope& scope,View name) const {
         if (name=="crate") return crate;
-        if (name=="super") return parent(scope.path);
+        if (name=="super") return super_path(scope.path);
         if (name=="self") return scope.path;
         auto it=scope.imports.find(name);
         if (it!=scope.imports.end()) return it->second;
         return join(scope.path,name);
     }
 
+    // A grouped 'self' binds the last written path segment. Keep its view
+    // in the token buffer, since the expanded path is a temporary string.
+    struct Prefix {
+        String path;
+        View last;
+        bool exported;
+    };
+
+    // Export a binding as a separate 'uses' hop. Its target may be outside
+    // this snapshot, so never claim that the import itself is a function.
+    void bind_import(Scope& scope,Id owner,size_t i,const Prefix& prefix,View name) {
+        if (name.empty()) return;
+        Id id=node(owner,i,name,"import");
+        out.use(id,pos(at(i)),name,"uses:rattle:symbol:"+prefix.path);
+        if (name=="_") return;
+        if (prefix.exported) {
+            auto key=join(scope.path,name);
+            if (key!=prefix.path) {
+                out.define(id,"uses:rattle:symbol:"+key);
+                out.forward("rattle:route:"+key,"rattle:route:"+prefix.path);
+            }
+        }
+        auto [it,inserted]=scope.imports.try_emplace(name,prefix.path);
+        if (!inserted && it->second!=prefix.path) it->second.clear();
+    }
+
     // Expand grouped imports by sharing the parent path, with bounded nesting.
-    void imports(Scope& scope,Id owner,size_t i,size_t end,String base,unsigned depth=0) {
+    void imports(Scope& scope,Id owner,size_t i,size_t end,Prefix prefix,unsigned depth=0) {
         if (depth>64) throw Invalid{};
         while (i<end) {
             if (at(i)=="{") {
                 for (size_t j=i+1;j<next(i)-1;) {
                     size_t stop=j;
                     while (stop<next(i)-1 && at(stop)!=",") stop=next(stop);
-                    imports(scope,owner,j,stop,base,depth+1);
+                    imports(scope,owner,j,stop,prefix,depth+1);
                     j=stop+1;
                 }
                 return;
             }
             if (!identifier(at(i))) return;
             auto name=at(i);
-            if (!depth && name=="crate") { base=crate; ++depth; }
-            else if (name=="super") base=parent(base);
-            else if (name!="self") base=join(base,name);
-            if (at(i+1)=="::") { i+=2; continue; }
-            if (name=="self") name=View(base).substr(base.rfind('/')+1);
+            if (prefix.last.empty() && name=="crate") prefix.path=crate;
+            else if (name=="super") prefix.path=super_path(prefix.path);
+            else if (name!="self") prefix.path=join(prefix.path,name);
+            if (at(i+1)=="::") { prefix.last=name; i+=2; continue; }
+            if (name=="self") name=prefix.last;
             if (at(i+1)=="as" && identifier(at(i+2))) { i+=2; name=at(i); }
-            Id id=node(owner,i,name,"import");
-            out.use(id,pos(at(i)),name,"uses:rattle:symbol:"+base);
-            // Keep map keys borrowed from source, never from the temporary path.
-            if (at(i)!="self" && name!="_") scope.imports[name]=base;
+            bind_import(scope,owner,i,prefix,name);
             return;
         }
     }
@@ -199,6 +230,15 @@ class Scanner:private Tokens {
         return next(open);
     }
 
+    // A re-export can rename either the function itself or the owner of a
+    // member. Index both exact paths so an edit to either rebinds this caller.
+    void call_site(Id owner,size_t i,const String& path) {
+        auto base=parent(path);
+        out.dependency("rattle:route:"+path);
+        if (!base.empty()) out.dependency("rattle:route:"+base);
+        out.use(owner,pos(at(i)),at(i),"rattle:fn:"+base+"::"+path.substr(path.rfind('/')+1));
+    }
+
     // Preserve all qualified segments and require a call delimiter.
     // Only self has a statically known receiver without type inference.
     size_t call(const Scope& scope,Id owner,View receiver,size_t i,size_t end,
@@ -209,12 +249,14 @@ class Scanner:private Tokens {
             name=="loop" || name=="in" || name=="else" || name=="break") return i+1;
         if (at(i+1)!="(" && at(i+1)!="::") return i+1;
         String path;
+        bool ambiguous=false;
         if (at(i-1)==".") {
             if (at(i-2)!="self" || receiver.empty()) return i+1;
             path=join(receiver,name);
         } else {
             if (locals.contains(name)) return i+1;
             path=name=="Self"?String(receiver):resolve(scope,name);
+            ambiguous=path.empty() && scope.imports.contains(name);
         }
         size_t p=i+1;
         while (at(p)=="::") {
@@ -227,12 +269,16 @@ class Scanner:private Tokens {
             if (!identifier(at(p+1))) break;
             i=p+1;
             name=at(i);
-            if (name=="super") path=parent(path);
+            if (name=="super") path=super_path(path);
             else path=join(path,name);
             p+=2;
         }
-        if (p<end && at(p)=="(")
-            out.use(owner,pos(at(i)),name,"rattle:fn:"+parent(path)+"::"+path.substr(path.rfind('/')+1));
+        if (p<end && at(p)=="(") {
+            // Separate namespaces can import both a module and a function
+            // with one spelling. Preserve the site without choosing by order.
+            if (ambiguous) out.reference(owner,pos(at(i)),name,{});
+            else call_site(owner,i,path);
+        }
         return p;
     }
 
@@ -263,9 +309,12 @@ class Scanner:private Tokens {
             if (!identifier(at(i))) { ++i; continue; }
             if (at(i+1)=="!" && next(i+2)>i+3) { i=next(i+2); continue; }
             if (at(i)=="let") {
-                auto var=at(i+1+(at(i+1)=="mut"));
-                if (identifier(var) && at(i-1)!="if" && at(i-1)!="while")
-                    blocks.back().pending=var;
+                // In 'let Pair(x) = ...' Pair is a constructor, not a local.
+                size_t binding=i+1+(at(i+1)=="mut");
+                auto after=at(binding+1);
+                bool simple=after==":" || after=="=" || after==";";
+                if (simple && identifier(at(binding)) && at(i-1)!="if" && at(i-1)!="while")
+                    blocks.back().pending=at(binding);
             }
             i=call(scope,owner,receiver,i,end,locals);
         }
@@ -285,8 +334,10 @@ class Scanner:private Tokens {
         auto name=at(i+1);
         auto id=node(owner,i+1,name,receiver.empty()?"function":"method");
         String path(receiver.empty()?View(scope.path):receiver);
+        const auto symbol=join(path,name);
         out.define(id,"rattle:fn:"+path+"::"+String(name));
-        out.define(id,"uses:rattle:symbol:"+join(path,name));
+        out.define(id,"uses:rattle:symbol:"+symbol);
+        out.provide("rattle:route:"+symbol);
         std::unordered_set<View> locals;
         for (size_t j=args+1;j<next(args)-1;j=next(j)) {
             if (identifier(at(j)) && at(j+1)==":") locals.insert(at(j));
@@ -313,14 +364,49 @@ class Scanner:private Tokens {
         while (type<stop && !identifier(at(type))) ++type;
         if (type>=stop) return next(stop);
         String path=resolve(scope,at(type));
+        // Unresolved owners still have methods, isolated from free functions.
+        if (path.empty()) path=join(scope.path,"<impl@"+std::to_string(i)+">");
         while (at(type+1)=="::" && identifier(at(type+2))) {
             type+=2;
-            path=join(path,at(type));
+            path=at(type)=="super"?super_path(path):join(path,at(type));
         }
         auto id=node(owner,i,at(type),"impl");
+        // Methods can live in another file than their type declaration.
+        out.provide("rattle:route:"+path);
+        out.dependency("rattle:route:"+path);
         out.use(id,pos(at(type)),at(type),"uses:rattle:type:"+path);
         items(scope,id,path,stop+1,next(stop)-1,depth+1);
         return next(stop);
+    }
+
+    // Register each variant under its own enum. Only tuple shapes accept
+    // parentheses, both in construction and destructuring patterns. The
+    // resolver reports these references as uses, never as runtime calls.
+    void variants(Id owner,View path,size_t start,size_t end) {
+        for (size_t i=start;i<end;) {
+            while (i<end && at(i)=="#") i=attribute(i,owner);
+            auto name=at(i),shape=at(i+1);
+            if (identifier(name) && (shape=="(" || shape=="{" || shape=="=" ||
+                                     shape=="," || i+1==end)) {
+                auto id=node(owner,i,name,"rattle-variant");
+                auto symbol=join(path,name);
+                out.define(id,"uses:rattle:symbol:"+symbol);
+                if (shape=="(") {
+                    out.provide("rattle:route:"+symbol);
+                    out.define(id,"rattle:fn:"+String(path)+"::"+String(name));
+                }
+            }
+            // Skip attributes, fields and discriminant expressions, including
+            // their nested commas, before considering the next variant.
+            while (i<end && at(i)!=",") {
+                if (at(i)=="<" && at(i-1)=="::") {
+                    auto after=generic(i,end);
+                    if (after!=i) { i=after; continue; }
+                }
+                i=next(i);
+            }
+            if (i<end) ++i;
+        }
     }
 
     // A module may have an inline body or be declared in a separate source.
@@ -340,7 +426,11 @@ class Scanner:private Tokens {
             } else if (kind=="trait" || kind=="enum" || kind=="struct" ||
                        kind=="type" || kind=="union") {
                 out.define(id,"uses:rattle:type:"+path);
-                if (block && kind=="trait") items(scope,id,path,stop+1,next(stop)-1,depth+1);
+                out.provide("rattle:route:"+path);
+                if (kind=="struct" && at(generic(i+2,stop))=="(")
+                    out.define(id,"rattle:fn:"+parent(path)+"::"+String(name));
+                if (block && kind=="enum") variants(id,path,stop+1,next(stop)-1);
+                else if (block && kind=="trait") items(scope,id,path,stop+1,next(stop)-1,depth+1);
                 else if (block) {
                     for (size_t j=stop+1;j<next(stop)-1;) {
                         auto after=contract(scope,id,j);
@@ -385,12 +475,19 @@ class Scanner:private Tokens {
 
     // Imports are visible throughout the module, including preceding bodies.
     void module_items(const String& path,Id owner,size_t start,size_t end,unsigned depth) {
+        // An exported alias can name the entire module. Select its functions
+        // even on a caller-only edit that leaves the alias untouched.
+        out.provide("rattle:route:"+path);
         Scope scope{path,{},{}};
         for (size_t i=start;i<end;i=next(i)) {
             if (at(i)=="use") {
                 size_t stop=i+1;
                 while (stop<end && at(stop)!=";") stop=next(stop);
-                imports(scope,owner,i+1,stop,path);
+                // Only public and crate-wide names are visible from every
+                // sibling module. Restricted and private bindings stay local.
+                bool exported=at(i-1)=="pub" || (at(i-4)=="pub" && at(i-3)=="(" &&
+                                                at(i-2)=="crate" && at(i-1)==")");
+                imports(scope,owner,i+1,stop,{path,{},exported});
                 if (stop==end) break;
                 i=stop;
             } else if (at(i)=="ghost" && at(i+1)=="{" && ant(i+1)) {

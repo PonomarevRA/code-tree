@@ -15,11 +15,12 @@ OBJECTS = $(addprefix $(OUT)/,build.o languages/registry.o languages/extension.o
     devicetree.o hdl.o vhdl.o design.o kicad.o blender.o \
     embedded.o firmware.o devices.o pio.o symbol_index.o stable_id.o \
     summary_codec.o edge_patch.o binding_index.o selective.o documentation.o swift.o \
-    archive.o archive_vacuum.o archive_session.o profile_store.o profile_graph.o profile_scan.o templates.o ir.o assembly.o infer.o lisp/reader.o lisp/analyze.o lisp/bind.o lisp/imports.o tech_docs.o grammar_formats.o regex.o regex_hosts.o fragments/detect.o fragments/data.o fragments/web_script.o query_literals.o host_literals.o json_path.o xml_queries.o contracts/solc.o contracts/source.o contracts/rust.o contracts/cairo.o contracts/ton.o contracts/evm.o rattle/language.o rattle/antt.o documents.o document_links.o tex.o bibtex.o ant.o grammar_hints.o generated.o grammar.o \
+    archive.o archive_vacuum.o archive_session.o profile_store.o profile_graph.o profile_scan.o templates.o ir.o ir/jit.o ir/mlir.o assembly.o infer.o lisp/reader.o lisp/analyze.o lisp/bind.o lisp/imports.o tech_docs.o grammar_formats.o regex.o regex_hosts.o fragments/detect.o fragments/data.o fragments/web_script.o query_literals.o host_literals.o json_path.o xml_queries.o contracts/solc.o contracts/source.o contracts/rust.o contracts/cairo.o contracts/ton.o contracts/evm.o rattle/language.o rattle/antt.o proof/language.o documents.o document_links.o tex.o bibtex.o ant.o grammar_hints.o generated.o grammar.o \
     apple.o context.o modules.o projects.o preprocess.o objects.o \
     blocks.o fact_store.o ingest.o native_tokens.o pipeline/input.o pipeline/resolve.o pipeline/metadata.o \
     pipeline/publish.o modern.o scripts.o markup.o business.o extra.o \
     java.o erlang.o shell.o codec.o query.o impact.o impact_changes.o snapshot.o \
+    trace/csharp.o trace/source.o trace/query.o trace/report.o \
     csharp.o python.o)
 
 .PHONY: all test
@@ -36,6 +37,9 @@ $(OUT)/libcodetree.a: $(OBJECTS) Makefile
 $(OUT)/%.o: src/%.cpp
 	mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -c $< -o $@
+
+$(OUT)/flow-local-test: qa/flow_local.cpp $(OUT)/libcodetree.a
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -Isrc $(LDFLAGS) $^ -o $@
 
 $(OUT)/codec-test: qa/codec.cpp $(OUT)/codec.o
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -Isrc $(LDFLAGS) $^ -o $@
@@ -84,7 +88,10 @@ test-io: all $(OUT)/scratch-test
 	python3 -B qa/snapshot_io.py $(OUT)/code-tree
 	python3 -B qa/archive_io.py $(OUT)/code-tree
 
-test: all test-io test-languages $(OUT)/graph-ranges-test $(OUT)/archive-lock-test $(OUT)/cache-pages-test $(OUT)/archive-pages-test $(OUT)/token-ranges-test $(OUT)/symbols-test $(OUT)/edge-test $(OUT)/codec-test $(OUT)/stream-test $(OUT)/projects-test
+test: all test-io test-languages $(OUT)/graph-ranges-test $(OUT)/archive-lock-test $(OUT)/cache-pages-test $(OUT)/archive-pages-test $(OUT)/token-ranges-test $(OUT)/symbols-test $(OUT)/edge-test $(OUT)/codec-test $(OUT)/stream-test $(OUT)/projects-test $(OUT)/flow-local-test
+	$(OUT)/flow-local-test
+	python3 -B qa/trace.py $(OUT)/code-tree
+	python3 -B qa/trace_linq.py $(OUT)/code-tree
 	python3 -B qa/token_ranges.py $(OUT)/token-ranges-test
 	$(OUT)/cache-pages-test
 	$(OUT)/symbols-test
@@ -126,9 +133,14 @@ test: all test-io test-languages $(OUT)/graph-ranges-test $(OUT)/archive-lock-te
 	python3 -B qa/luau.py $(OUT)/code-tree
 	python3 -B qa/business_next.py $(OUT)/code-tree
 	python3 -B qa/csharp_modern.py $(OUT)/code-tree
+	python3 -B qa/runtime_index.py $(OUT)/code-tree
 	python3 -B qa/atlas_semantic_gaps.py $(OUT)/code-tree
 	python3 -B qa/csharp_dispatch.py $(OUT)/code-tree
 	python3 -B qa/template_ir.py $(OUT)/code-tree
+	python3 -B qa/llvm_ir.py $(OUT)/code-tree
+	python3 -B qa/mlir.py $(OUT)/code-tree
+	python3 -B qa/jit.py $(OUT)/code-tree
+	python3 -B qa/assembly.py $(OUT)/code-tree
 	python3 -B qa/formats.py $(OUT)/code-tree
 	python3 -B qa/languages.py $(OUT)/code-tree
 	python3 -B qa/embedded.py $(OUT)/code-tree
@@ -166,6 +178,15 @@ test: all test-io test-languages $(OUT)/graph-ranges-test $(OUT)/archive-lock-te
 	python3 -B qa/evm_artifacts.py $(OUT)/code-tree
 	python3 -B qa/contract_dispatch.py $(OUT)/code-tree
 	python3 -B qa/rattle.py $(OUT)/code-tree
+	python3 -B qa/rattle_calls.py $(OUT)/code-tree
+	python3 -B qa/proof_languages.py $(OUT)/code-tree
+	python3 -B qa/lean_imports.py $(OUT)/code-tree
+	python3 -B qa/lean_additive.py $(OUT)/code-tree
+	python3 -B qa/lean_commands.py $(OUT)/code-tree
+	python3 -B qa/lean_parents.py $(OUT)/code-tree
+	python3 -B qa/lean_extensional.py $(OUT)/code-tree
+	python3 -B qa/lean_receivers.py $(OUT)/code-tree
+	python3 -B qa/science_tex.py $(OUT)/code-tree
 	python3 -B qa/regex_patterns.py $(OUT)/code-tree
 	python3 -B qa/regex_reference.py $(OUT)/code-tree
 	python3 -B qa/xml_queries.py $(OUT)/code-tree

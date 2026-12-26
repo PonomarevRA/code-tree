@@ -165,6 +165,22 @@ class Lexer {
         return text.substr(start, pos-start);
     }
 
+    // Generated sources may contain typeof(##NAME##) before substitution.
+    // Keep the marker opaque so its name cannot become a type or a call.
+    void type_placeholder() {
+        Token marker{text.substr(pos,1),line,column};
+        advance();
+        advance();
+        if (!letter(ch()) || unicode_break()) throw std::invalid_argument("invalid C# type placeholder");
+        while (part(ch()) && !unicode_break()) advance();
+        if (ch()!='#' || ch(1)!='#') throw std::invalid_argument("incomplete C# type placeholder");
+        advance();
+        advance();
+        while (std::isspace(static_cast<unsigned char>(ch())) || unicode_break()) advance();
+        if (ch()!=')') throw std::invalid_argument("unexpected tokens after C# type placeholder");
+        emit(marker);
+    }
+
     // Per-file symbols must never affect another compilation unit.
     void directive() {
         advance();
@@ -371,7 +387,11 @@ public:
         if (text.size()>=(256u<<10)) tokens.reserve(text.size());
         while (pos < text.size()) {
             if (std::isspace(static_cast<unsigned char>(ch())) || unicode_break()) advance();
-            else if (ch() == '#') directive();
+            else if (ch() == '#') {
+                if (active && ch(1)=='#' && tokens.size()>=2 && tokens.back().text=="(" &&
+                    tokens[tokens.size()-2].text=="typeof") type_placeholder();
+                else directive();
+            }
             else if (!active || (ch() == '/' && ch(1) == '/')) rest_of_line();
             else if (ch() == '/' && ch(1) == '*') block_comment();
             else next(retainSpans);

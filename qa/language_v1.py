@@ -7,6 +7,7 @@ import unittest
 import coverage_i7
 import language_samples
 import rattle
+import proof_languages
 from design import Binary
 from stream import frames, invoke
 
@@ -31,6 +32,7 @@ def inputs():
         'token.move': 'module demo::token { fun price(): u64 { 1 } public fun buy() { price(); } }',
     }, ['--semantic']
     yield 'proofs', rattle.SOURCES, ['--semantic']
+    yield 'proof-languages', proof_languages.FILES, ['--semantic']
     yield 'documents', {
         'a.typ': '= Topic <topic>\n@topic',
         'a.adoc': '= Title\n\n[[item]]\n== Item\n\n<<item>>',

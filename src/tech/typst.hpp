@@ -27,6 +27,29 @@ class Typst {
         }
         return line.size();
     }
+    // Accept a quoted path or tuple of literal paths. Do not expose the
+    // first string of a computed path as an independent bibliography.
+    void bibliography(View argument) {
+        auto paths=trim(argument);
+        bool tuple=paths.starts_with('(');
+        if (tuple) paths=trim(paths.substr(1));
+        std::vector<View> files;
+        while (paths.starts_with('"')) {
+            auto name=literal(paths);
+            if (name.empty() || name.find('\\')!=View::npos) return;
+            files.push_back(name);
+            paths=trim(paths.substr(name.size()+2));
+            if (!tuple || !paths.starts_with(',')) break;
+            paths=trim(paths.substr(1));
+        }
+        if (tuple) {
+            if (!paths.starts_with(')')) return;
+            paths=trim(paths.substr(1));
+        }
+        if (!paths.starts_with(')') && !paths.starts_with(',')) return;
+        for (auto name:files) doc.bibliography(name);
+    }
+
 public:
     explicit Typst(Outline& outline):doc(outline) {}
 
@@ -73,6 +96,8 @@ public:
             }
             if (tail.front()=='#') {
                 expression=true;
+                constexpr View bib="#bibliography(";
+                if (tail.starts_with(bib)) bibliography(tail.substr(bib.size()));
                 if (tail.starts_with("#include") || tail.starts_with("#import")) {
                     bool include=tail.starts_with("#include");
                     auto name=literal(tail.substr(include?8:7));
@@ -82,7 +107,7 @@ public:
             if (expression && tail.front()=='"') { i=string_end(line,i); continue; }
             if (tail.front()=='@' && (!i || !word(line[i-1]))) {
                 auto name=label(tail.substr(1));
-                doc.reference(name);
+                doc.reference(name,"typst-ref");
                 i+=1+name.size();
                 continue;
             }
@@ -90,7 +115,8 @@ public:
                 auto name=label(tail.substr(1));
                 if (!name.empty() && tail.substr(1+name.size()).starts_with('>')) {
                     auto prefix=trim(line.substr(0,i));
-                    if (prefix.ends_with("#link(") || prefix.ends_with("#ref(")) doc.reference(name);
+                    if (prefix.ends_with("#link(") || prefix.ends_with("#ref(")) doc.reference(name,"typst");
+                    else if (prefix.ends_with("#cite(")) doc.reference(name,"bib");
                     else doc.anchor(name);
                     i+=2+name.size();
                     continue;

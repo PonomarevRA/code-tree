@@ -358,14 +358,17 @@ class Declarations {
 public:
     Declarations(Unit& unit, Graph& output) : u(unit), graph(output) {}
 
-    // Enter only type and namespace blocks. Field initializers and properties have no method caller.
-    void scope(Index i, Index end, String owner = {}, int depth = 0, bool in_interface = false) {
+    // Traverse type and namespace blocks in source order. Each suspended
+    // frame resumes after its child without consuming the native call stack.
+    void scope(Index first, Index limit) {
+        struct Scope { Index cursor, end; String owner; bool in_interface; };
+        std::vector<Scope> scopes{{first,limit,{},false}};
         static const Names types{"record","class","struct","enum","interface"};
         static const Names header{"namespace","record","class","struct","enum","interface","(","=","=>",";","{"};
-        if (depth > 96) throw std::invalid_argument("deep C# declarations");
-        while (i < end) {
+        while (!scopes.empty()) {
+            auto& [i,end,owner,in_interface]=scopes.back();
             while (i < end && u.at(i) == "[") i = u.next(i);
-            if (u.at(i) == "using") {
+            if (i < end && u.at(i) == "using") {
                 Index semi = u.stop(i,end,{";"});
                 // Only a dotted namespace can participate in member lookup.
                 // Discard using statements, top-level initializers and aliases.
@@ -383,7 +386,10 @@ public:
                 continue;
             }
             Index key = member_header(i,end,header);
-            if (key == end) break;
+            if (key == end) {
+                scopes.pop_back();
+                continue;
+            }
             View kind = u.at(key);
             // A tuple return type ends before the method name and its parameter list.
             if (kind=="(") {
@@ -398,8 +404,11 @@ public:
                 if (kind == "record" && (u.at(name) == "class" || u.at(name) == "struct")) ++name;
                 if (name >= body || !word(u.at(name))) throw std::invalid_argument("missing C# type");
                 String full = qualify(owner,kind == "namespace" ? u.join(name,body) : String(u.at(name)));
-                // A namespace or type is repeated in every contained method signature.
-                if (full.size() > 4096) throw std::invalid_argument("C# owner name too long");
+                // Allow deeper qualified type names while preserving the
+                // namespace and individual type limits. emit() still charges
+                // repeated signatures to the same per-file budget.
+                if (full.size()>8192 || (kind=="namespace" ? full.size() : u.at(name).size())>4096)
+                    throw std::invalid_argument("C# owner name too long");
                 if (kind != "namespace") {
                     u.type_names.insert(u.at(name));
                     auto id=emit(name,kind,full);
@@ -408,13 +417,19 @@ public:
                         u.stop(i,key,{"static"})==key)
                         primary(name,body,full,kind=="record",u.stop(i,key,{"abstract"})==key);
                 }
-                if (u.at(body) == "{" && kind != "enum")
-                    scope(body+1,u.tokens[body].mate,full,depth+1,kind == "interface");
-                else if (kind == "namespace") owner = full;
+                if (u.at(body) == "{" && kind != "enum") {
+                    // The root frame is the file. Local function recursion
+                    // retains its own, smaller bound in local_methods().
+                    if (scopes.size()>512) throw std::invalid_argument("deep C# declarations");
+                    i=u.next(body);
+                    scopes.push_back({body+1,u.tokens[body].mate,std::move(full),kind=="interface"});
+                    continue;
+                }
+                if (kind == "namespace") owner = std::move(full);
             } else if (kind == "(" && key > i && body < end && !owner.empty()) {
                 Index name = method_name(i,key);
                 if (name >= i && word(u.at(name)) && u.at(name-1) != "delegate") {
-                    i = method(i,name,key,body,end,owner,none,depth,in_interface);
+                    i = method(i,name,key,body,end,owner,none,0,in_interface);
                     continue;
                 }
             }

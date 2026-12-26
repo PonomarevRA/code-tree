@@ -11,7 +11,7 @@ extern "C" {
 #define CT_VERSION "0.1.0"
 #define CT_ABI_VERSION 1u
 /* Revision of persisted analysis rules. It can advance within ABI 1. */
-#define CT_INDEX_SIGNATURE "CTI014"
+#define CT_INDEX_SIGNATURE "CTI019"
 #define CT_UNRESOLVED UINT32_MAX
 #define CT_STABLE_SIZE 33u
 
@@ -182,6 +182,33 @@ int32_t ct_stable_id(const ct_snapshot *snapshot, uint32_t id, char out[CT_STABL
    strings. CT_OK with CT_UNRESOLVED means absent. No ordinal is guessed. */
 int32_t ct_find_stable(const ct_snapshot *snapshot, const char *name,
                        const char *stable, uint32_t *out);
+
+/* C# value flow over a trusted native incremental snapshot. Use one handle
+   per immutable source generation. Serialize queries and never reenter the
+   same handle from a callback. Close after the last query, including errors. */
+typedef struct ct_flow ct_flow;
+enum { CT_FLOW_BACKWARD = 0, CT_FLOW_FORWARD = 1, CT_FLOW_BOTH = 2 };
+
+/* Callbacks run synchronously. Return CT_OK to continue, anything else to
+   abort (CT_ABORTED). Path and JSON views expire when the callback returns.
+   Supply raw bytes as for ct_ingest, valid until the next read or the end
+   of this query. Only requested files are read. Cached facts may be reused. */
+typedef int32_t (*ct_flow_read)(void *context, ct_view path, ct_view *bytes);
+typedef int32_t (*ct_flow_write)(void *context, ct_view json);
+
+/* Supply exactly one of a source directory or a read callback. Keep read
+   and its context alive until close. On failure *out is NULL. */
+int32_t ct_flow_open(const char *snapshot, const char *root, ct_flow_read read,
+                     void *context, ct_flow **out);
+void ct_flow_close(ct_flow *flow);
+
+/* Pass 1..64 NUL-terminated UTF-8 path.cs:line:column points relative to
+   root (one-based UTF-16) and budget 1..100000. On success write receives
+   one JSON document whose status is complete, partial or budget-exhausted.
+   Invalid arguments return CT_INVALID. Stale source bytes return CT_ERROR.
+   A failed analysis never calls write. See ct_last_error for details. */
+int32_t ct_flow_query(ct_flow *flow, const char *const *points, size_t count,
+                      uint32_t direction, size_t budget, ct_flow_write write, void *context);
 
 #ifdef __cplusplus
 }

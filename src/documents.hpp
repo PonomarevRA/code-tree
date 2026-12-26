@@ -51,6 +51,7 @@ void ton(const File& file,Output& out,View provider);
 void evm(const File& file,Output& out,View provider);
 void contracts(const File& file,Output& out,View provider);
 void rattle(const File& file,Output& out);
+void proof_language(const File& file,Output& out);
 void antt(const File& file,Output& out);
 void tex(const File& file,Output& out);
 void bibtex(const File& file,Output& out);

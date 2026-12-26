@@ -3,6 +3,7 @@ import json
 import sys
 import unittest
 
+import rattle_reference_checks as checks
 import stream
 from cache_check import rows
 from query_literals import column
@@ -170,6 +171,41 @@ pub record Event : Type 0 where
         self.assertIn(("Status", "uses", "State"), edges)
         self.assertIn(("ensures", "uses", "value"), edges)
         self.assertNotIn(("panics_only_if", "uses", "hidden"), edges)
+
+    def test_private_modules(self):
+        """A visibility-only edit must rebind unchanged users of a private file."""
+        self.step(checks.NESTED)
+        for files, visible in [(checks.HIDDEN, False), (checks.NESTED, True)]:
+            self.step({checks.API: files[checks.API]})
+            edges = self.edges()
+            self.assertEqual(("state", "uses", "on") in edges, visible)
+            self.assertEqual(("state", "uses", "Flag") in edges, visible)
+            self.assertEqual(self.graph()["metadata"]["unresolved"], 0 if visible else 4)
+
+    def test_antt_namespaces(self):
+        """Use actual lemma and invariant roots, preserving qualified constructors and field names."""
+        lemma = "pub data A : Type 0 where\n  yes : A\npub data B : Type 0 where\n  yes : B"
+        self.step({"pkg/lemmas/Test.antt": lemma, "other/lemmas/Test.antt": lemma,
+                   "pkg/proofs/Invariants.antt": "pub mod Valid",
+                   "pkg/proofs/Invariants/Valid.antt": "pub bound : Type 0",
+                   "pkg/proofs/Lib.antt": """from Rattle.pkg.specs.Lemmas.Test use B as Status
+from Rattle.pkg.crate.invariants.Valid use bound
+pub record Link : Type 0 where
+  pub from : Status
+pub ruleset local = bound
+pub chosen : Status
+chosen = Status.yes
+"""})
+        graph = self.graph()
+        self.assertEqual(graph["metadata"]["unresolved"], 0)
+        self.assertIn(("local", "uses", "bound"), self.edges())
+        self.assertIn(("Link", "contains", "from"), self.edges())
+        nodes = {node["id"]: node for node in graph["nodes"]}
+        target = [nodes[e["target"]]["line"] for e in graph["links"]
+                  if nodes[e["source"]]["name"]=="chosen" and nodes[e["target"]]["name"]=="yes"]
+        self.assertEqual(target, [4])
+        self.step({"pkg/lemmas/Test.antt": lemma.replace("yes : B", "other : B")})
+        self.assertNotIn(("chosen", "uses", "yes"), self.edges())
 
     def test_invalid_and_repair(self):
         """Discard partial facts from malformed inputs, then restore them through update."""

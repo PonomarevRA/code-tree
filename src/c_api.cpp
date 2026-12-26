@@ -2,9 +2,16 @@
 #include "../include/code_tree.h"
 #include "symbol_index.hpp"
 #include "fragments/request.hpp"
+#include "source_encoding.hpp"
+#include "trace.hpp"
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <sstream>
+
+struct ct_flow {
+    ct::trace::Session session;
+};
 
 struct ct_snapshot {
     ct::Snapshot graph;
@@ -19,7 +26,7 @@ struct ct_snapshot {
 
 namespace {
 thread_local char diagnostic[512];
-struct Cancelled {};
+struct Cancelled { const char* message="input callback aborted"; };
 constexpr uint32_t supported_flags=CT_SEMANTIC|CT_INFER|CT_DOCS|CT_STRUCTURE;
 constexpr uint32_t supported_blocks=CT_BLOCK_ALL;
 
@@ -29,8 +36,8 @@ template<class Action> int32_t guarded(Action action) noexcept {
         auto result=action();
         diagnostic[0]=0;
         return result;
-    } catch (const Cancelled&) {
-        std::snprintf(diagnostic,sizeof diagnostic,"input callback aborted");
+    } catch (const Cancelled& e) {
+        std::snprintf(diagnostic,sizeof diagnostic,"%s",e.message);
         return CT_ABORTED;
     } catch (const std::invalid_argument& e) {
         std::snprintf(diagnostic,sizeof diagnostic,"%s",e.what());
@@ -49,6 +56,17 @@ void require(bool valid,const char* message) {
 }
 
 ct_view view(ct::Text text) { return {text.data(),text.size()}; }
+
+// Copy before the next IDE callback can recycle the borrowed input buffer.
+ct::trace::Loader flow_reader(ct_flow_read read,void* context) {
+    return [read,context](ct::Text path) {
+        ct_view bytes{};
+        if (read(context,view(path),&bytes)!=CT_OK) throw Cancelled{};
+        require(bytes.data || !bytes.size,"missing flow input buffer");
+        require(bytes.size<=ct::encoding::max_bytes,"source exceeds 16 MiB");
+        return std::string(bytes.data?bytes.data:"",bytes.size);
+    };
+}
 
 // Validate the size before copying. The core checks the path and source encoding.
 bool pull(ct_next next,void* context,ct::Change& item) {
@@ -89,6 +107,52 @@ uint32_t ct_supported_flags(void) { return supported_flags; }
 uint32_t ct_supported_blocks(void) { return supported_blocks; }
 const char* ct_last_error(void) { return diagnostic; }
 void ct_close(ct_snapshot* snapshot) { delete snapshot; }
+void ct_flow_close(ct_flow* flow) { delete flow; }
+
+// Pin a snapshot independently from the ordinary graph-only handle.
+int32_t ct_flow_open(const char* snapshot,const char* root,ct_flow_read read,
+                     void* context,ct_flow** out) {
+    return guarded([&] {
+        require(out,"missing flow handle output");
+        *out=nullptr;
+        require(snapshot && *snapshot,"missing snapshot");
+        require((root && *root && !read) || (!root && read),"supply either root or read");
+        auto loader=root?ct::trace::directory_loader(root):flow_reader(read,context);
+        *out=new ct_flow{{snapshot,std::move(loader)}};
+        return CT_OK;
+    });
+}
+
+// Finish serialization before publishing. Neither a stale file nor a bad
+// point later in a multi-root query should expose a truncated document.
+int32_t ct_flow_query(ct_flow* flow,const char* const* points,size_t count,
+                      uint32_t direction,size_t budget,ct_flow_write write,void* context) {
+    return guarded([&] {
+        require(flow && points && write,"missing flow query argument");
+        require(count && count<=64,"expected 1..64 flow points");
+        require(budget && budget<=100000,"expected flow budget 1..100000");
+        ct::trace::Request request;
+        switch (direction) {
+            case CT_FLOW_BACKWARD: request.direction=ct::trace::Direction::backward; break;
+            case CT_FLOW_FORWARD: request.direction=ct::trace::Direction::forward; break;
+            case CT_FLOW_BOTH: request.direction=ct::trace::Direction::both; break;
+            default: throw std::invalid_argument("invalid flow direction");
+        }
+        request.budget=budget;
+        for (size_t i=0;i<count;++i) {
+            require(points[i] && *points[i],"missing flow point");
+            ct::Text point(points[i]);
+            require(point.size()<=4096+22,"flow point too long");
+            ct::check_utf8(point);
+            request.points.emplace_back(point);
+        }
+        std::ostringstream json;
+        json.exceptions(std::ios::badbit|std::ios::failbit);
+        flow->session.query(request,json);
+        if (write(context,view(json.view()))!=CT_OK) throw Cancelled{"output callback aborted"};
+        return CT_OK;
+    });
+}
 
 // Recognition borrows both inputs only for this call. Keep stale results
 // out of callers that reuse the same record for multiple fragments.

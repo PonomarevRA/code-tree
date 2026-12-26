@@ -42,13 +42,24 @@ The example has **10 nodes, 4 edges and 1 unresolved site**. The caller query sh
 | Syntax trees for a local editing session | [Optional Tree-sitter packs](docs/wiki/Analyzers.md) augment syntax facts. The same workflow documents the syntax-tree cache and grammar ABI. |
 | Embed the engine in an application | Use the [C API](include/code_tree.h) and [SDK examples](docs/wiki/Analyzers.md). |
 
+### Trace a C# value
+
+Start at the null check in the [HTTP example](qa/trace_http/) and follow the value back through a service call and LINQ to the request field.
+
+```sh
+out/native/code-tree build qa/trace_http out/trace-demo --incremental --semantic --segmented
+out/native/code-tree trace out/trace-demo --source qa/trace_http --at Controller.cs:6:17
+```
+
+Look for `Items[].Num` in `projection`. A `partial` result identifies gaps in the chain. See the [C API](include/code_tree.h) and [trace guide in Russian](docs/trace.md).
+
 ## Language support
 
-The matrix describes Code Tree **0.1.0 / CTI014**. Each row names examples of graph facts covered by the native CLI. Use `--semantic` for the additional binding and domain facts described here. The Tree-sitter column names optional packs for `code-tree-local-lite`. A dash means there is no bundled pack for that row.
+The matrix describes Code Tree **0.1.0 / CTI019**. Each row names examples of graph facts covered by the native CLI. Use `--semantic` for the additional binding and domain facts described here. The Tree-sitter column names optional packs for `code-tree-local-lite`. A dash means there is no bundled pack for that row.
 
 | Language or format | Native facts | Tree-sitter pack | Example | Evidence |
 | --- | --- | --- | --- | --- |
-| C# | Overloads, interfaces, inheritance, dispatch candidates and xUnit facts. | `dotnet` | [Two overloads](docs/gallery/csharp-overloads/README.en.md) | [test](qa/csharp_dispatch.py) |
+| C# | Overloads, interfaces, inheritance, dispatch candidates and xUnit facts. Use `trace` to follow fields, constructors, LINQ, `await` and guard checks. | `dotnet` | [Two overloads](docs/gallery/csharp-overloads/README.en.md) | [test](qa/csharp_dispatch.py) · [trace](qa/trace.py) |
 | TypeScript, JavaScript | Imports, calls and member resolution. TypeScript adds inheritance and dispatch candidates. | `web` | [Interface dispatch](docs/gallery/typescript/README.en.md) | [test](qa/ts.py) |
 | C, C++ | Header references, calls and selected macro contexts. C++ adds hierarchy and virtual call candidates. | `systems` | [Header include](docs/gallery/c/README.en.md) · [Temporary receiver](docs/gallery/cpp/README.en.md) | [test](qa/cpp_dispatch.py) |
 | Java | Methods, imports, hierarchy, selected calls and JUnit cases. | `java` | [Field read and write](docs/gallery/java/README.en.md) | [test](qa/java.py) |
@@ -67,11 +78,13 @@ The matrix describes Code Tree **0.1.0 / CTI014**. Each row names examples of gr
 | Arduino, PlatformIO, Device Tree, ESP-IDF, STM32CubeMX | Sketches, project and board configuration, includes and selected hardware assignments. | — | [Board and GPIO fixtures](qa/boards.py) | [test](qa/boards.py) |
 | Verilog, SystemVerilog, VHDL, KiCad, OpenSCAD, STEP, Blender | HDL modules and ports, board connectivity and selected design references. | — | [HDL, KiCad and CAD fixtures](qa/design.py) | [test](qa/design.py) |
 | Solidity, Vyper, Move, Cairo, Tact, FunC and EVM | Bounded source facts and selected EVM ABI or bytecode facts. Solidity also accepts solc AST. | — | [Solidity state and event](docs/gallery/solidity/README.en.md) | [test](qa/contract_matrix.py) |
-| Assembly, CIL, LLVM IR, WebAssembly text | Labels, local branches or direct calls depending on the format. | — | [IR calls and branch fixtures](qa/template_ir.py) | [test](qa/template_ir.py) |
+| Lean, Agda, Idris | Declarations, imports and references in proofs. | — | [Lean imports](qa/lean_imports.py) | [test](qa/proof_languages.py) |
+| MLIR, CoreCLR JIT | Blocks, direct calls and branches in textual listings. | — | [MLIR sample](qa/compiler_inputs/Walk.mlir) | [MLIR](qa/mlir.py) · [JIT](qa/jit.py) |
+| Assembly, CIL, LLVM IR, WebAssembly text | Labels, local branches or direct calls depending on the format. | — | [IR calls and branch fixtures](qa/template_ir.py) | [test](qa/template_ir.py) · [LLVM IR](qa/llvm_ir.py) · [ASM](qa/assembly.py) |
 | LaTeX, BibTeX, Typst, AsciiDoc, reStructuredText, Org | Document structure, links, includes and citations where available. | — | [Document and citation fixtures](qa/tech_docs.py) | [test](qa/tech_docs.py) |
 | ANTLR, Bison/Yacc, Flex/Lex, PEG, Lark, EBNF, Rattle, AnTT | Grammar rules, symbol references, declarations or proof-module dependencies. | — | [Grammar references](qa/grammar_formats.py) | [test](qa/grammar_formats.py) |
 
-[Browse all 94 fixture-tested analyzer routes](docs/language-support.md), including Bash, PowerShell, Ruby, PHP, Scala, Dart and the remaining formats. For unknown extensions, use `--infer` for inferred structure or register a parser. Results depend on the files and build context supplied.
+[Browse all 99 fixture-tested analyzer routes](docs/language-support.md), including Bash, PowerShell, Ruby, PHP, Scala, Dart and the remaining formats. For unknown extensions, use `--infer` for inferred structure or register a parser. Results depend on the files and build context supplied.
 
 ## What the graph can tell you
 

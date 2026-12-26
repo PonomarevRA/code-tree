@@ -1,4 +1,4 @@
-#include "documents.hpp"
+#include "rattle/antt_module.hpp"
 
 #include <algorithm>
 #include <unordered_set>
@@ -62,49 +62,7 @@ void tokenize(View line,Lines& lines,size_t& depth,Row& row) {
 // Module paths default to the last component as a local alias.
 View leaf(View path) { return path.substr(path.rfind('.')+1); }
 
-// A Rattle package has separate specs and proofs roots. A Lib file
-// represents its enclosing module, including when indexing a crate alone.
-struct Module {
-    String root,name;
-    explicit Module(View path) {
-        if (!path.ends_with(".antt")) throw Invalid{};
-        path.remove_suffix(5);
-        auto dir=path.rfind('/');
-        for (View folder:{"specs/","proofs/","src/"}) {
-            auto start=path.rfind(folder);
-            if (start==View::npos || (start && path[start-1]!='/')) continue;
-            if (start) root=path.substr(0,start-1);
-            path.remove_prefix(start+(folder=="src/"?folder.size():0));
-            dir=View::npos;
-            break;
-        }
-        if (dir!=View::npos) {
-            root=path.substr(0,dir);
-            path.remove_prefix(dir+1);
-        }
-        if (path.ends_with("/Lib")) path.remove_suffix(4);
-        name=path;
-        std::replace(name.begin(),name.end(),'/','.');
-    }
-
-    // Resolve only crate-relative modules with a known source location.
-    // Compiler-generated needs, types and external packages stay symbolic.
-    String imported(View path) const {
-        if (path.starts_with("Rattle.")) {
-            path.remove_prefix(7);
-            auto dot=path.find('.');
-            if (dot==View::npos) return {};
-            if (!root.empty() && path.substr(0,dot)!=View(root).substr(root.rfind('/')+1)) return {};
-            path.remove_prefix(dot+1);
-            if (path.starts_with("crate.")) path.remove_prefix(6);
-            if (path!="specs" && path!="proofs" &&
-                !path.starts_with("specs.") && !path.starts_with("proofs.")) return {};
-        } else if (path.starts_with("package.")) path.remove_prefix(8);
-        else if (path.find('.')!=View::npos && !path.starts_with("specs.") &&
-                 !path.starts_with("proofs.")) return {};
-        return String(path);
-    }
-};
+using antt_detail::Module;
 
 struct Import {
     Id node;
@@ -114,9 +72,10 @@ struct Import {
 struct Scope {
     Id column,owner;
     String prefix;
-    View member;
+    View member,data_type;
     bool visible;
     std::unordered_map<View,Import> imports;
+    std::unordered_map<View,String> children;
 };
 
 // Track the indentation of actual declaration blocks. An indented term
@@ -159,6 +118,35 @@ class Scanner {
         if (!ok) it->second={missing,{}};
     }
 
+    // A library can hide a whole subtree with a private file module.
+    // Record each applicable boundary even in the absence of a declaration,
+    // so adding or removing a private mod also invalidates unchanged callers.
+    void use(Id id,Pos pos,View name,View relation,const String& path) {
+        String key=String(relation)+":antt:"+module.root+":"+path;
+        if (!module.library || !path.starts_with("src.")) {
+            out.use(id,pos,name,key);
+            return;
+        }
+        Writer guarded;
+        guarded.data="antt:guard:";
+        guarded.text(key);
+        out.dependency(key);
+        size_t start=4;
+        for (size_t depth=0;start<path.size();++depth) {
+            if (depth>=64) throw Invalid{};
+            auto end=path.find('.',start);
+            View parent=View(path).substr(0,start-1);
+            if (module.name!=parent && !View(module.name).starts_with(String(parent)+".")) {
+                String boundary="antt:private:"+module.root+":"+path.substr(0,end);
+                out.dependency(boundary);
+                guarded.text(boundary);
+            }
+            if (end==View::npos) break;
+            start=end+1;
+        }
+        out.reference(id,pos,name,guarded.data);
+    }
+
     // Item lists may span lines. The module parameters before use do not
     // introduce aliases; an explicit as changes only the visible name.
     void import_items(const Row& row,size_t at) {
@@ -182,7 +170,7 @@ class Scanner {
             String path;
             if (!import_path.empty()) {
                 path=import_path+"."+String(tok.text);
-                out.use(source,tok.pos,tok.text,"uses:antt:"+module.root+":"+path);
+                use(source,tok.pos,tok.text,"uses",path);
             }
             alias(name,source,std::move(path));
         }
@@ -196,8 +184,17 @@ class Scanner {
         auto tok=row[at++];
         Id id=add(tok,"antt-import");
         import_path=module.imported(tok.text);
+        // A declared child belongs to this module, including nested files
+        // whose basename is also present under another package root.
+        auto head=tok.text.substr(0,tok.text.find('.'));
+        for (auto scope=scopes.rbegin();scope!=scopes.rend();++scope) {
+            auto child=scope->children.find(head);
+            if (child==scope->children.end()) continue;
+            import_path=child->second+String(tok.text.substr(head.size()));
+            break;
+        }
         if (!import_path.empty())
-            out.use(id,tok.pos,tok.text,"includes:antt:"+module.root+":"+import_path);
+            use(id,tok.pos,tok.text,"includes",import_path);
         if (from) {
             import_id=id;
             items=false;
@@ -230,7 +227,7 @@ class Scanner {
             auto& target=found->second;
             if (target.node==missing) return;
             if (target.path.empty()) out.local_link(current,target.node,token.pos,"uses");
-            else out.use(current,token.pos,text,"uses:antt:"+module.root+":"+target.path+String(text.substr(head.size())));
+            else use(current,token.pos,text,"uses",target.path+String(text.substr(head.size())));
             return;
         }
     }
@@ -265,9 +262,9 @@ class Scanner {
 
     // A following indented declaration starts the new section. A flush
     // left continuation after 'mod X ... where' belongs to the file.
-    void block(Id owner,String prefix,View member,bool visible) {
+    void block(Id owner,String prefix,View member,bool visible,View data_type={}) {
         if (prefix.size()>1024 || scopes.size()>=64) throw Invalid{};
-        scopes.push_back({0,owner,std::move(prefix),member,visible,{}});
+        scopes.push_back({0,owner,std::move(prefix),member,data_type,visible,{},{}});
         enter=true;
     }
 
@@ -285,9 +282,17 @@ class Scanner {
         }
         bool visible=pub && scope.visible;
         View head=row[at].text;
-        if (head=="from" || head=="use") {
+        // 'from' is also a legal field or function name.
+        bool has_path=at+1<row.size() && row[at+1].text!=":" && row[at+1].text!="=";
+        if (has_path && (head=="from" || head=="use")) {
             current=missing;
             import(row,at,visible);
+            return;
+        }
+        if (head=="ruleset" && at+2<row.size() && row[at+2].text=="=") {
+            bound.clear();
+            define(row[at+1],"antt-ruleset",visible);
+            terms(row,at+3);
             return;
         }
         if (head=="mutual") {
@@ -301,8 +306,13 @@ class Scanner {
                 current=add(tok,"antt-module");
                 if (row.back().text=="where")
                     block(current,scope.prefix+String(tok.text)+".",{},visible);
-                else if (at+2==row.size())
-                    out.use(current,tok.pos,tok.text,"includes:antt:"+module.root+":"+module.name+"."+String(tok.text));
+                else if (at+2==row.size()) {
+                    auto path=module.name+"."+String(tok.text);
+                    if (module.library && !visible)
+                        out.define(current,"antt:private:"+module.root+":"+path);
+                    scope.children.emplace(tok.text,path);
+                    out.use(current,tok.pos,tok.text,"includes:antt:"+module.root+":"+path);
+                }
             }
             return;
         }
@@ -318,6 +328,20 @@ class Scanner {
         if (eq==row.size()) return;
         for (size_t i=at+1;i<eq;++i) bind(row[i].text);
         terms(row,eq+1);
+    }
+
+    // A public data type exposes both C and Type.C. Two data types can
+    // share C without making a qualified constructor reference ambiguous.
+    void define(Token tok,View kind,bool visible) {
+        const auto& scope=scopes.back();
+        current=add(tok,kind);
+        auto publish=[&](const String& name) {
+            auto [it,unique]=locals.emplace(scope.prefix+name,current);
+            if (!unique) it->second=missing;
+            if (visible) out.define(current,symbol(name));
+        };
+        publish(String(tok.text));
+        if (!scope.data_type.empty()) publish(String(scope.data_type)+"."+String(tok.text));
     }
 
     // A signature can have level parameters before its colon. Constructors
@@ -342,22 +366,20 @@ class Scanner {
         View kind=scope.member;
         if (type) kind=head=="data"?"antt-data":"antt-record";
         else if (axiom) kind="antt-axiom";
-        else if (kind.empty()) kind=module.name=="proofs" || module.name.starts_with("proofs.")
-                                   ?"antt-proof":"antt-definition";
-        size_t end=type || scope.member.empty()?at+1:colon;
-        for (size_t i=at;i<end;++i) {
-            auto tok=row[i];
-            current=add(tok,kind);
-            auto [it,ok]=locals.emplace(scope.prefix+String(tok.text),current);
-            if (!ok) it->second=missing;
-            if (visible || (scope.member=="antt-constructor" && scope.visible))
-                out.define(current,symbol(tok.text));
+        else if (kind.empty()) {
+            bool proof=module.name=="proofs" || module.name.starts_with("proofs.") ||
+                       module.name=="invariants" || module.name.starts_with("invariants.");
+            kind=proof?"antt-proof":"antt-definition";
         }
+        size_t end=type || scope.member.empty()?at+1:colon;
+        if (!scope.data_type.empty()) visible=scope.visible;
+        for (size_t i=at;i<end;++i) define(row[i],kind,visible);
         terms(row,type?at+1:colon+1);
         if (type) {
             String prefix=scope.prefix;
             if (head=="record") prefix+=String(row[at].text)+".";
-            block(current,std::move(prefix),head=="data"?"antt-constructor":"antt-field",visible);
+            if (head=="record") block(current,std::move(prefix),"antt-field",visible);
+            else block(current,std::move(prefix),"antt-constructor",visible,row[at].text);
         }
     }
 
@@ -367,7 +389,7 @@ public:
     // Align declarations on their first token, including modifiers.
     void consume(const Row& row) {
         Id col=row.front().pos.column;
-        if (scopes.empty()) scopes.push_back({col,missing,{},{},true,{}});
+        if (scopes.empty()) scopes.push_back({col,missing,{},{},{},true,{},{}});
         if (enter) {
             if (col>scopes[scopes.size()-2].column) scopes.back().column=col;
             else scopes.pop_back();

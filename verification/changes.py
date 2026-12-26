@@ -140,8 +140,8 @@ def main():
     local = Path(__file__).resolve().parents[1] / 'out/verification/antt'
     parser.add_argument('--antt', default=str(local) if local.is_file() else 'antt')
     args = parser.parse_args()
-    if not 1 <= args.budget <= 10000:
-        parser.error('budget must be between 1 and 10000')
+    if not 1 <= args.budget <= 100000:
+        parser.error('budget must be between 1 and 100000')
     try:
         result = compare(args)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:

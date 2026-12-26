@@ -1,7 +1,8 @@
-#include "document_scope.hpp"
+#include "scientific_tex.hpp"
 
 namespace ct::documents {
 namespace {
+using namespace tex_syntax;
 // Recognize control words and swallow both bytes of escaped punctuation.
 bool letter(char c) {
     return (c>='a' && c<='z') || (c>='A' && c<='Z') || c=='@';
@@ -11,19 +12,24 @@ class TeX {
     const File& file;
     Output& out;
     Lines lines;
-    Scope names;
+    Words theorems;
+    Words hidden;
+    std::vector<std::pair<View,Id>> blocks;
     View text;
     size_t i=0;
     Id root;
     std::vector<std::pair<int,Id>> outline;
 
-    Id owner() const { return outline.empty()?root:outline.back().second; }
+    Id owner() const {
+        if (!blocks.empty()) return blocks.back().second;
+        return outline.empty()?root:outline.back().second;
+    }
 
     // TeX discards the newline after a comment, even before an argument.
     void spaces() {
         while (i<text.size()) {
             if (space(text[i])) ++i;
-            else if (text[i]=='%') i=text.find('\n',i);
+            else if (text[i]=='%') skip_comment();
             else break;
         }
     }
@@ -46,7 +52,8 @@ class TeX {
         throw Invalid{};
     }
 
-    void skip_comment() { i=text.find('\n',i); }
+    // A final comment need not end with a newline.
+    void skip_comment() { i=std::min(text.size(),text.find('\n',i)); }
 
     // Unknown commands remain ordinary text except for their control word.
     View control() {
@@ -65,11 +72,21 @@ class TeX {
 
     // Only literal keys and names have a stable meaning before macro expansion.
     void declare(View name,View kind,View domain) {
-        if (name.empty() || name.size()>1024 || name.find_first_of("\\{}#%")!=View::npos) return;
+        if (!literal(name)) return;
         auto pos=lines.location(name);
         Id id=out.node(pos,name,kind);
         out.child(owner(),id,pos,name);
-        names.define(id,domain,name);
+        science::define(out,id,domain,name);
+    }
+
+    // A primitive macro's parameter text can contain spaces, punctuation
+    // and control tokens such as \{. Only a literal brace starts the body.
+    void parameters() {
+        while (i<text.size() && text[i]!='{') {
+            auto c=text[i++];
+            if (c=='%') skip_comment();
+            else if (c=='\\') control();
+        }
     }
 
     // TeX permits \def\name and \newcommand{\name}. Skip the replacement
@@ -84,10 +101,10 @@ class TeX {
             if (!name.starts_with('\\')) return;
             name.remove_prefix(1);
         }
-        declare(name,"tex-macro","tex-cmd");
-        if (cmd=="def" || cmd=="gdef") {
-            while (i<text.size() && (text[i]=='#' || (text[i]>='0' && text[i]<='9'))) ++i;
-        } else options();
+        declare(name,"tex-macro","cmd");
+        if (cmd=="def" || cmd=="gdef" || cmd=="edef" || cmd=="xdef") parameters();
+        else if (cmd.ends_with("DocumentCommand")) group();
+        else options();
         group();
     }
 
@@ -96,6 +113,12 @@ class TeX {
         options();
         auto title=group();
         if (title.empty() || title.size()>1024) return;
+        // Never retain a commented suffix as part of a section title.
+        for (size_t n=0;n<title.size();++n) {
+            if (title[n]=='\\') ++n;
+            else if (title[n]=='%') { title=trim(title.substr(0,n)); break; }
+        }
+        if (title.empty()) return;
         while (!outline.empty() && outline.back().first>=level) outline.pop_back();
         auto pos=lines.location(title);
         Id id=out.node(pos,title,"tex-section");
@@ -105,8 +128,8 @@ class TeX {
 
     // No installed package search. Missing standard classes and packages
     // do not create unresolved calls for projects that omit the TeX distribution.
-    void include(View name,View suffix,bool optional) {
-        auto path=relative_file(file.path,name,suffix);
+    void include(View name,View suffix,bool optional,View directory={},bool external=false,View prefix={}) {
+        auto path=relative_file(file.path,String(directory)+String(name),suffix);
         if (path.empty()) return;
         auto key="includes:doc:"+path;
         if (optional) {
@@ -117,85 +140,206 @@ class TeX {
             out.dependency(key);
             out.reference(owner(),lines.location(name),name,keys.data);
         } else out.use(owner(),lines.location(name),name,key);
-        names.add(path);
+        science::include(out,root,path,external,prefix);
     }
 
-    // Keep individual source positions for comma-separated citation lists.
+    // Include and reference namespaces are disjoint. Lean blueprint
+    // declarations carry the exact public spelling of the target.
+    void item(View cmd,View name) {
+        if (!literal(name)) return;
+        if (cmd=="input" || cmd=="include" || cmd=="subfile" || cmd=="subfileinclude")
+            include(name,".tex",false);
+        else if (cmd=="usepackage" || cmd=="RequirePackage") include(name,".sty",true);
+        else if (cmd=="documentclass" || cmd=="LoadClass") include(name,".cls",true);
+        else if (cmd=="bibliography" || cmd=="addbibresource" || cmd=="addglobalbib" ||
+                 cmd=="addsectionbib") include(name,".bib",false);
+        else if (cmd=="lean") {
+            if (name.starts_with("_root_.")) name.remove_prefix(7);
+            if (!name.empty()) out.use(owner(),lines.location(name),name,"lean:blueprint:"+String(name));
+        } else if (name!="*")
+            science::use(out,owner(),lines.location(name),name,citation(cmd)?"bib":"label");
+    }
+
+    // Preserve source positions after comma-separated keys and comments.
+    // A key split across a comment cannot be represented by one span.
+    void items(View cmd,View values) {
+        View name;
+        bool split=false;
+        while (!values.empty()) {
+            auto end=values.find_first_of(",%");
+            auto part=trim(values.substr(0,end));
+            if (!part.empty()) {
+                if (!name.empty()) split=true;
+                name=part;
+            }
+            if (end==View::npos) break;
+            if (values[end]=='%') {
+                auto next=values.find('\n',end);
+                if (next==View::npos) break;
+                values.remove_prefix(next+1);
+                continue;
+            }
+            if (!split) item(cmd,name);
+            name={};
+            split=false;
+            values.remove_prefix(end+1);
+        }
+        if (!split) item(cmd,name);
+    }
+
+    // Plain TeX also allows an unbraced input filename.
     void list(View cmd) {
         options();
+        auto start=i;
         auto values=group();
-        if (values.empty() && cmd=="input" && i<text.size()) {
-            auto start=i;
+        if (values.empty() && cmd=="input" && i==start) {
             while (i<text.size() && !space(text[i]) && text[i]!='%' && text[i]!='\\') ++i;
             values=text.substr(start,i-start);
         }
-        while (!values.empty()) {
-            auto end=values.find(',');
-            auto item=trim(values.substr(0,end));
-            if (!item.empty() && item.size()<=1024 && item.find_first_of("\\{}#%")==View::npos) {
-                if (cmd=="input" || cmd=="include" || cmd=="subfile") include(item,".tex",false);
-                else if (cmd=="usepackage" || cmd=="RequirePackage") include(item,".sty",true);
-                else if (cmd=="documentclass" || cmd=="LoadClass") include(item,".cls",true);
-                else if (cmd=="bibliography" || cmd=="addbibresource") include(item,".bib",false);
-                else if (item!="*") {
-                    bool citation=cmd.ends_with("cite") || cmd=="citep" || cmd=="citet";
-                    names.use(owner(),lines.location(item),item,citation?"tex-bib":"tex-label","links");
-                }
-            }
-            if (end==View::npos) break;
-            values.remove_prefix(end+1);
+        items(cmd,values);
+    }
+
+    // The import package separates the directory and file arguments.
+    void import_file() {
+        if (i<text.size() && text[i]=='*') ++i;
+        auto directory=group();
+        auto name=group();
+        if (literal(directory) && literal(name) && directory.ends_with('/'))
+            include(name,".tex",false,directory);
+    }
+
+    // xr and xr-hyper expose labels through an optional literal prefix.
+    void external() {
+        if (i<text.size() && text[i]=='*') ++i;
+        auto prefix=group('[');
+        group('[');
+        auto name=group();
+        if (literal(name) && (prefix.empty() || literal(prefix)))
+            include(name,".tex",false,{},true,prefix);
+    }
+
+    // Replacement text is inactive, including labels inside it.
+    void definition(View cmd) {
+        if (i<text.size() && text[i]=='*') ++i;
+        auto name=group();
+        if (!literal(name)) return;
+        if (cmd=="excludecomment") { hidden.insert(name); return; }
+        declare(name,"tex-environment","env");
+        if (cmd=="newtheorem") {
+            theorems.insert(name);
+            group('[');
+            group();
+            group('[');
+        } else {
+            options();
+            auto start=group();
+            if (start=="\\comment") hidden.insert(name);
+            group();
         }
     }
 
-    // Literal environments can contain arbitrary examples of active TeX.
+    // Keep nested environments separate, so closing an inner equation
+    // restores its theorem as the owner of subsequent dependencies.
     void environment() {
         auto name=group();
-        if (name=="verbatim" || name=="verbatim*" || name=="lstlisting" || name=="minted" || name=="comment") {
+        if (!literal(name)) return;
+        if (opaque(name) || hidden.contains(name)) {
             String end="\\end{"+String(name)+"}";
             i=text.find(end,i);
             if (i==View::npos) throw Invalid{};
             i+=end.size();
-        } else if (!name.empty()) names.use(owner(),lines.location(name),name,"tex-env","uses?");
+            return;
+        }
+        auto pos=lines.location(name);
+        auto kind=theorems.contains(name)?View("tex-theorem"):block(name);
+        if (!kind.empty()) {
+            auto id=out.node(pos,name,kind);
+            out.child(owner(),id,pos,name);
+            blocks.emplace_back(name,id);
+        }
+        science::use(out,owner(),pos,name,"env");
+    }
+
+    // Standalone chapter fragments need not include a document wrapper.
+    void end() {
+        auto name=group();
+        if (name=="document") i=text.size();
+        else if (!blocks.empty() && blocks.back().first==name) blocks.pop_back();
     }
 
     // Skip inline literal material up to its user-selected delimiter.
     void verb() {
         if (i<text.size() && text[i]=='*') ++i;
         if (i>=text.size()) throw Invalid{};
+        if (text[i]=='{') { group(); return; }
         char delimiter=text[i++];
         while (i<text.size() && text[i]!='\n' && text[i]!=delimiter) ++i;
         if (i>=text.size() || text[i]!=delimiter) throw Invalid{};
         ++i;
     }
 
+    // A literal false branch often hides whole examples. Count nested
+    // conditionals without evaluating tests or expanding any macros.
+    void inactive() {
+        // A macro like \ifthenelse is not expanded in a skipped branch
+        // and does not require a corresponding \fi.
+        static const Words conditionals{
+            "if","ifcat","ifnum","ifdim","ifodd","ifvmode","ifhmode","ifmmode","ifinner",
+            "ifvoid","ifhbox","ifvbox","ifx","ifeof","iftrue","iffalse","ifcase",
+            "ifdefined","ifcsname","iffontchar","ifincsname","ifprimitive","ifpdfprimitive",
+            "ifabsnum","ifabsdim","ifpdfabsnum","ifpdfabsdim"
+        };
+        size_t depth=1;
+        while (i<text.size()) {
+            char c=text[i++];
+            if (c=='%') skip_comment();
+            if (c!='\\') continue;
+            auto cmd=control();
+            if (conditionals.contains(cmd)) ++depth;
+            if (cmd=="else" && depth==1) return;
+            if (cmd=="fi" && !--depth) return;
+        }
+    }
+
+    // A command consumes its own syntax only. Bodies of ordinary commands
+    // remain visible to the outer scanner, including nested references.
     void command(View cmd) {
         static constexpr View levels[]={"part","chapter","section","subsection","subsubsection","paragraph","subparagraph"};
         for (int level=0;level<7;++level) if (cmd==levels[level]) return heading(level);
-        if (cmd=="verb") verb();
+        if (cmd=="verb" || cmd=="Verb") verb();
+        else if (cmd=="lstinline") { options(); verb(); }
+        else if (cmd=="mintinline") { options(); group(); verb(); }
+        else if (cmd=="iffalse") inactive();
         else if (cmd=="begin") environment();
-        else if (cmd=="end") { if (group()=="document") i=text.size(); }
-        else if (cmd=="label") declare(group(),"tex-label","tex-label");
-        else if (cmd=="bibitem") { group('['); declare(group(),"bib-entry","tex-bib"); }
+        else if (cmd=="end") end();
+        else if (cmd=="label") { group('['); declare(group(),"tex-label","label"); }
+        else if (cmd=="bibitem") { group('['); declare(group(),"bib-entry","bib"); }
         else if (cmd=="newcommand" || cmd=="renewcommand" || cmd=="providecommand" ||
-                 cmd=="DeclareRobustCommand" || cmd=="def" || cmd=="gdef") macro(cmd);
-        else if (cmd=="newenvironment" || cmd=="renewenvironment") {
-            declare(group(),"tex-environment","tex-env");
-            options();
-            group();
-            group();
-        } else if (cmd=="input" || cmd=="include" || cmd=="subfile" || cmd=="usepackage" ||
-                   cmd=="RequirePackage" || cmd=="documentclass" || cmd=="LoadClass" ||
-                   cmd=="bibliography" || cmd=="addbibresource" || cmd=="ref" || cmd=="pageref" ||
-                   cmd=="eqref" || cmd=="autoref" || cmd=="cref" || cmd=="Cref" || cmd=="cite" ||
-                   cmd=="citep" || cmd=="citet" || cmd=="parencite" || cmd=="textcite" ||
-                   cmd=="autocite" || cmd=="nocite") list(cmd);
-        else if (!cmd.empty() && letter(cmd.front()))
-            names.use(owner(),lines.location(cmd),cmd,"tex-cmd","uses?");
+                 cmd=="NewDocumentCommand" || cmd=="RenewDocumentCommand" ||
+                 cmd=="ProvideDocumentCommand" || cmd=="DeclareDocumentCommand" ||
+                 cmd=="DeclareRobustCommand" || cmd=="def" || cmd=="gdef" || cmd=="xdef" || cmd=="edef")
+            macro(cmd);
+        else if (cmd=="newenvironment" || cmd=="renewenvironment" || cmd=="newtheorem" ||
+                 cmd=="excludecomment") definition(cmd);
+        else if (cmd=="externaldocument") external();
+        else if (cmd=="import" || cmd=="subimport" || cmd=="includefrom" ||
+                 cmd=="subincludefrom" || cmd=="inputfrom" || cmd=="subinputfrom") import_file();
+        else if (cmd=="hyperref") items(cmd,group('['));
+        else if (cmd=="crefrange" || cmd=="Crefrange" || cmd=="cpagerefrange" || cmd=="Cpagerefrange") {
+            list(cmd);
+            items(cmd,group());
+        } else if (cmd=="input" || cmd=="include" || cmd=="subfile" || cmd=="subfileinclude" ||
+                   cmd=="usepackage" || cmd=="RequirePackage" || cmd=="documentclass" || cmd=="LoadClass" ||
+                   cmd=="bibliography" || cmd=="addbibresource" || cmd=="addglobalbib" ||
+                   cmd=="addsectionbib" || cmd=="lean" || reference(cmd) || citation(cmd)) list(cmd);
+        else if (!cmd.empty() && letter(cmd.front()) && cmd.size()<=1024)
+            science::use(out,owner(),lines.location(cmd),cmd,"cmd");
     }
 
 public:
-    TeX(const File& f,Output& o):file(f),out(o),lines(f.text),names(o,f.path),
-        text(f.text),root(page(o,f,"tex-file")) {}
+    TeX(const File& f,Output& o):file(f),out(o),lines(f.text),text(f.text),root(page(o,f,"tex-file")) {
+        science::start(out,root,f.path);
+    }
 
     // No expansion, file access or execution. References bind after discovery.
     void run() {
@@ -204,10 +348,10 @@ public:
             if (c=='%') skip_comment();
             else if (c=='\\') command(control());
         }
-        names.finish();
     }
 };
 }
 
+// Entry point for a single source in the native document dispatcher.
 void tex(const File& file,Output& out) { TeX(file,out).run(); }
 }

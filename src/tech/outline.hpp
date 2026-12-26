@@ -1,5 +1,5 @@
 #pragma once
-#include "../document_scope.hpp"
+#include "../scientific_scope.hpp"
 #include <deque>
 
 namespace ct::documents::tech {
@@ -58,6 +58,7 @@ public:
         root=out.node(pos,file.path,"document-page");
         out.define(root,"includes:doc:"+file.path);
         out.define(root,"links:page:"+file.path);
+        if (provider=="native-typst") science::start(out,root,file.path);
     }
 
     // Support skipped heading levels without inventing intermediate nodes.
@@ -89,7 +90,8 @@ public:
         auto pos=locations.location(name);
         auto id=out.node(pos,name,"anchor");
         out.child(owner(),id,pos,name);
-        names.define(id,"links:tech",key(name));
+        if (provider=="native-typst") science::define(out,id,"typst",name);
+        else names.define(id,"links:tech",key(name));
         if (custom) names.define(id,"links:org-id",name);
     }
 
@@ -97,7 +99,8 @@ public:
     void reference(View name,View kind="links:tech") {
         name=trim(name);
         if (name.empty() || name.size()>1024) return;
-        names.use(owner(),locations.location(name),key(name),kind,"links");
+        if (provider=="native-typst") science::use(out,owner(),locations.location(name),name,kind);
+        else names.use(owner(),locations.location(name),key(name),kind,"links");
     }
 
     // Resolve static destinations in the input namespace. Importing a Typst
@@ -106,7 +109,17 @@ public:
         auto dest=relative_file(file.path,name);
         if (dest.empty() || document_provider(dest)!=provider) return;
         out.use(owner(),locations.location(name),name,"includes:doc:"+dest);
-        if (visible) names.add(dest);
+        if (!visible) return;
+        if (provider=="native-typst") science::include(out,root,dest);
+        else names.add(dest);
+    }
+
+    // Bind only submitted local .bib files, never a Typst package or URL.
+    void bibliography(View name) {
+        auto dest=relative_file(file.path,name);
+        if (!dest.ends_with(".bib")) return;
+        out.use(owner(),locations.location(name),name,"includes:doc:"+dest);
+        science::include(out,root,dest);
     }
 
     // A qualified target bypasses the local namespace and import search.

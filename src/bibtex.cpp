@@ -1,4 +1,4 @@
-#include "document_scope.hpp"
+#include "scientific_scope.hpp"
 
 namespace ct::documents {
 namespace {
@@ -9,9 +9,33 @@ String bib_word(View text) {
     return folded;
 }
 
+// BibLaTeX xdata and related may carry lists. Concatenated strings or
+// TeX commands do not denote literal keys, even if one piece matches.
+void relation(View field,Id id,Lines& lines,Output& out) {
+    auto eq=field.find('=');
+    if (eq>=32) return;
+    auto name=bib_word(trim(field.substr(0,eq)));
+    bool list=name=="xdata" || name=="related" || name=="entryset";
+    if (!list && name!="crossref" && name!="xref") return;
+    auto value=trim(field.substr(eq+1));
+    if (value.size()<3 || !((value.front()=='{' && value.back()=='}') ||
+                            (value.front()=='"' && value.back()=='"'))) return;
+    value=value.substr(1,value.size()-2);
+    if (value.find_first_of("{}\"#\\")!=View::npos) return;
+    while (!value.empty()) {
+        auto comma=value.find(',');
+        if (!list && comma!=View::npos) return;
+        auto key=trim(value.substr(0,comma));
+        if (!key.empty() && key.size()<=1024 && key.find_first_of(" \n\t\r")==View::npos)
+            science::use(out,id,lines.location(key),key,"bib");
+        if (comma==View::npos) return;
+        value.remove_prefix(comma+1);
+    }
+}
+
 // A delimiter inside a quoted or nested value is part of the value.
-// Read only literal crossref fields, leaving other field contents out of facts.
-void entry(View& input,char close,Id id,Lines& lines,Scope& scope) {
+// Leave unrelated field contents out of the graph.
+void entry(View& input,char close,Id id,Lines& lines,Output& out) {
     unsigned braces=0;
     bool quoted=false;
     size_t start=0;
@@ -23,19 +47,7 @@ void entry(View& input,char close,Id id,Lines& lines,Scope& scope) {
         if (braces) continue;
         if (c=='"') quoted=!quoted;
         if (quoted || (c!=',' && c!=close)) continue;
-        if (id!=missing) {
-            auto field=trim(input.substr(start,i-start));
-            auto eq=field.find('=');
-            if (eq<32 && bib_word(trim(field.substr(0,eq)))=="crossref") {
-                auto value=trim(field.substr(eq+1));
-                if (value.size()>2 && ((value.front()=='{' && value.back()=='}') ||
-                                       (value.front()=='"' && value.back()=='"'))) {
-                    auto key=value.substr(1,value.size()-2);
-                    if (key.find_first_of("{}\"#")==View::npos)
-                        scope.use(id,lines.location(key),key,"tex-bib","links");
-                }
-            }
-        }
+        if (id!=missing) relation(trim(input.substr(start,i-start)),id,lines,out);
         if (c==close) { input.remove_prefix(i+1); return; }
         start=i+1;
     }
@@ -46,11 +58,17 @@ void entry(View& input,char close,Id id,Lines& lines,Scope& scope) {
 // An entry key precedes the first comma. Directives never define publications.
 void bibtex(const File& file,Output& out) {
     Lines lines(file.text);
-    Scope scope(out,file.path);
     auto root=page(out,file,"bib-file");
+    science::start(out,root,file.path);
     View input=file.text;
     while (!input.empty()) {
-        auto at=input.find('@');
+        auto at=input.find_first_of("@%");
+        if (at!=View::npos && input[at]=='%') {
+            auto line=input.find('\n',at);
+            if (line==View::npos) break;
+            input.remove_prefix(line+1);
+            continue;
+        }
         if (at==View::npos) break;
         input.remove_prefix(at+1);
         size_t n=0;
@@ -71,11 +89,10 @@ void bibtex(const File& file,Output& out) {
                 auto pos=lines.location(key);
                 id=out.node(pos,key,"bib-entry");
                 out.child(root,id,pos,key);
-                scope.define(id,"tex-bib",key);
+                science::define(out,id,"bib",key);
             }
         }
-        entry(input,close,id,lines,scope);
+        entry(input,close,id,lines,out);
     }
-    scope.finish();
 }
 }

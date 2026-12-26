@@ -13,7 +13,7 @@ from stream import frames, invoke
 
 FLAGS = ('--incremental', '--semantic', '--segmented', '--docs', '--probabilistic', '--structure=loops')
 SOURCE = b''.join(frames({'main.cpp': 'void f(){} void g(){ f(); }'}))
-VERSION = {'version': '0.1.0', 'abi': 1, 'index': 'CTI014'}
+VERSION = {'version': '0.1.0', 'abi': 1, 'index': 'CTI019'}
 
 
 class Release(unittest.TestCase):
@@ -49,7 +49,7 @@ class Release(unittest.TestCase):
         index = self.base / 'facts.cti'
         data = index.read_bytes()
         signatures = [f'CTIDX{i}'.encode() for i in range(1, 9)]
-        signatures += [f'CTI{i:03d}'.encode() for i in range(13) if i != 12]
+        signatures += [f'CTI{i:03d}'.encode() for i in range(19)]
         fields = [tag + bytes([253, 4]) for tag in [*signatures, b'CTI00!']]
         fields += [b'CTFACT7+E5+P2+T1', b'CTFACT8+E4+I8+Q2+P2+T3+S1+D']
         for field in fields:

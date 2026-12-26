@@ -27,6 +27,9 @@ std::string document_provider(std::string_view path) {
     if (path.ends_with(".sol")) return "native-solidity";
     if (path.ends_with(".vy") || path.ends_with(".vyi")) return "native-vyper";
     if (path.ends_with(".move")) return "native-move";
+    if (path.ends_with(".lean")) return "native-lean";
+    if (path.ends_with(".agda")) return "native-agda";
+    if (path.ends_with(".idr")) return "native-idris";
     if (path.ends_with(".rt")) return "native-rattle";
     if (path.ends_with(".antt")) return "native-antt";
     if (path.ends_with(".regex") || path.ends_with(".regexp")) return "native-regex";
@@ -242,6 +245,8 @@ Facts scan_document(const File& file) {
         else if (kind=="native-evm-abi" || kind=="native-evm-bytecode") documents::evm(file,out,kind);
         else if (kind=="native-solidity" || kind=="native-vyper" || kind=="native-move")
             documents::contracts(file,out,kind);
+        else if (kind=="native-lean" || kind=="native-agda" || kind=="native-idris")
+            documents::proof_language(file,out);
         else if (kind=="native-rattle") documents::rattle(file,out);
         else if (kind=="native-antt") documents::antt(file,out);
         else if (kind=="native-tex") documents::tex(file,out);

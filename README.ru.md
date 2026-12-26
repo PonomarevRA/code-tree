@@ -42,13 +42,24 @@ demo="$(mktemp -d "${TMPDIR:-/tmp}/code-tree-demo.XXXXXX")"
 | Нужны синтаксические деревья в локальной сессии | [Подключаемые наборы Tree-sitter](docs/wiki/Analyzers-RU.md) добавляют синтаксические факты. Там же описаны кэш деревьев и ABI грамматик. |
 | Нужно встроить ядро в приложение | Используйте [C API](include/code_tree.h) и [примеры SDK](docs/wiki/Analyzers-RU.md). |
 
+### Как проследить значение в C#
+
+В [примере HTTP](qa/trace_http/) выберите проверку на `null` в контроллере. Проследите путь к полю входного запроса через вызов сервиса и LINQ.
+
+```sh
+out/native/code-tree build qa/trace_http out/trace-demo --incremental --semantic --segmented
+out/native/code-tree trace out/trace-demo --source qa/trace_http --at Controller.cs:6:17
+```
+
+Ищите `Items[].Num` в поле `projection`. Статус `partial` отмечает пробелы в цепочке. [Как читать результат и использовать C API](docs/trace.md).
+
 ## Поддержка языков
 
-Таблица относится к Code Tree **0.1.0 / CTI014**. В строках перечислены примеры фактов нативного CLI. Для дополнительного связывания и предметных связей используйте `--semantic`. В колонке Tree-sitter указаны необязательные наборы для `code-tree-local-lite`. Прочерк означает, что в комплекте нет набора для этой строки.
+Таблица относится к Code Tree **0.1.0 / CTI019**. В строках перечислены примеры фактов нативного CLI. Для дополнительного связывания и предметных связей используйте `--semantic`. В колонке Tree-sitter указаны необязательные наборы для `code-tree-local-lite`. Прочерк означает, что в комплекте нет набора для этой строки.
 
 | Язык или формат | Факты нативного анализатора | Набор Tree-sitter | Пример | Проверка |
 | --- | --- | --- | --- | --- |
-| C# | Перегрузки, интерфейсы, наследование, кандидаты диспетчеризации и факты xUnit. | `dotnet` | [Две перегрузки](docs/gallery/csharp-overloads/README.md) | [тест](qa/csharp_dispatch.py) |
+| C# | Перегрузки, интерфейсы, наследование, кандидаты диспетчеризации и факты xUnit. Метод `trace` связывает поля, конструкторы, LINQ, `await` и проверки. | `dotnet` | [Две перегрузки](docs/gallery/csharp-overloads/README.md) | [тест](qa/csharp_dispatch.py) · [trace](qa/trace.py) |
 | TypeScript, JavaScript | Импорты, вызовы и разрешение членов. TypeScript также выделяет наследование и кандидатов диспетчеризации. | `web` | [Вызов через интерфейс](docs/gallery/typescript/README.md) | [тест](qa/ts.py) |
 | C, C++ | Связи с заголовками, вызовы и отдельные контексты макросов. В C++ также доступны иерархии и кандидаты виртуальных вызовов. | `systems` | [Подключение заголовка](docs/gallery/c/README.md) · [Временный объект](docs/gallery/cpp/README.md) | [тест](qa/cpp_dispatch.py) |
 | Java | Методы, импорты, иерархии, выборочные вызовы и тесты JUnit. | `java` | [Чтение и запись поля](docs/gallery/java/README.md) | [тест](qa/java.py) |
@@ -67,11 +78,13 @@ demo="$(mktemp -d "${TMPDIR:-/tmp}/code-tree-demo.XXXXXX")"
 | Arduino, PlatformIO, Device Tree, ESP-IDF, STM32CubeMX | Скетчи, конфигурации проектов и плат, включения и выборочные назначения оборудования. | — | [Платы и назначения GPIO](qa/boards.py) | [тест](qa/boards.py) |
 | Verilog, SystemVerilog, VHDL, KiCad, OpenSCAD, STEP, Blender | Модули и порты HDL, соединения платы и выборочные ссылки в моделях. | — | [Примеры HDL, KiCad и CAD](qa/design.py) | [тест](qa/design.py) |
 | Solidity, Vyper, Move, Cairo, Tact, FunC и EVM | Ограниченный набор фактов по исходникам, ABI и байткоду EVM. Для Solidity поддерживается AST solc. | — | [Состояние и событие Solidity](docs/gallery/solidity/README.md) | [тест](qa/contract_matrix.py) |
-| Ассемблер, CIL, LLVM IR, текстовый WebAssembly | Метки, локальные переходы или прямые вызовы в зависимости от формата. | — | [Вызовы и переходы в IR](qa/template_ir.py) | [тест](qa/template_ir.py) |
+| Lean, Agda, Idris | Объявления, импорты и ссылки в доказательствах. | — | [Сценарии Lean](qa/lean_imports.py) | [тест](qa/proof_languages.py) |
+| MLIR, CoreCLR JIT | Блоки, прямые вызовы и переходы в текстовом представлении. | — | [Пример MLIR](qa/compiler_inputs/Walk.mlir) | [MLIR](qa/mlir.py) · [JIT](qa/jit.py) |
+| Ассемблер, CIL, LLVM IR, текстовый WebAssembly | Метки, локальные переходы или прямые вызовы в зависимости от формата. | — | [Вызовы и переходы в IR](qa/template_ir.py) | [тест](qa/template_ir.py) · [LLVM IR](qa/llvm_ir.py) · [ASM](qa/assembly.py) |
 | LaTeX, BibTeX, Typst, AsciiDoc, reStructuredText, Org | Структура документов, ссылки, включения и цитаты в зависимости от формата. | — | [Документы и цитаты](qa/tech_docs.py) | [тест](qa/tech_docs.py) |
 | ANTLR, Bison/Yacc, Flex/Lex, PEG, Lark, EBNF, Rattle, AnTT | Правила грамматик, ссылки на символы, объявления или зависимости модулей доказательств. | — | [Ссылки в грамматиках](qa/grammar_formats.py) | [тест](qa/grammar_formats.py) |
 
-[Все 94 маршрута анализа с тестовыми примерами](docs/language-support.md), включая Bash, PowerShell, Ruby, PHP, Scala, Dart и остальные форматы. Для неизвестных расширений используйте `--infer` или зарегистрируйте свой парсер. Результаты зависят от переданных файлов и контекста сборки.
+[Все 99 маршрутов анализа с тестовыми примерами](docs/language-support.md), включая Bash, PowerShell, Ruby, PHP, Scala, Dart и остальные форматы. Для неизвестных расширений используйте `--infer` или зарегистрируйте свой парсер. Результаты зависят от переданных файлов и контекста сборки.
 
 ## Что показывает граф
 

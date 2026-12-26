@@ -104,7 +104,11 @@ class RevisionChecks(unittest.TestCase):
         for target in ('measure(3)', 'repack(2)', 'stamp(2)', 'replace(5)'):
             self.assertIn(('ct.archive.VacuumJob.run(0)', 'ct.archive.' + target), links)
         self.assertIn(('ct.ArchiveView.verify(0)', 'ct.archive.expand_chunk(3)'), links)
-        report = self.run_check(before, self.current, '--cold', self.root / 'cold1')
+        # All sources are roots, so every edge must be visited exactly once.
+        budget = len(new['links'])
+        report = self.run_check(before, self.current, '--cold', self.root / 'cold1',
+                                '--budget', str(budget))
+        self.assertEqual(report['before']['visitedEdges'], budget)
         self.assertEqual(report['files'], sorted(files))
         self.assertEqual(report['before'], report['after'])
 

@@ -52,6 +52,24 @@ public:
     }
     void define(Id id,const String& key,Id arity=0) { define_range(id,key,arity,arity); }
 
+    // Index membership without a declaration, e.g. methods of a receiver
+    // defined in a different file. The binder still checks exact names.
+    void provide(const String& key) {
+        charge(32+key.size());
+        facts.provides.push_back(key);
+    }
+
+    // Re-export a qualified binding. Keep the remote posting in the
+    // invalidation graph even while the target is missing or ambiguous.
+    void forward(const String& key,const String& remote) {
+        charge(32+key.size()+remote.size());
+        defs.number(missing);
+        defs.text(key);
+        defs.text(remote);
+        provide(key);
+        dependency(remote);
+    }
+
     // A single use can depend on several explicitly imported modules. Keep
     // each export key visible to incremental invalidation and candidate scans.
     void dependency(const String& key) {

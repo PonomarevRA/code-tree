@@ -6,6 +6,7 @@
 #include "structure_flags.hpp"
 #include "query.hpp"
 #include "impact.hpp"
+#include "trace.hpp"
 #include "impact_changes.hpp"
 #include "symbol_index.hpp"
 #include "stream.hpp"
@@ -43,16 +44,17 @@ code-tree node|stable SNAPSHOT ID
 code-tree symbol|search|callers|callees|tree SNAPSHOT KEY [--limit N]
 code-tree changed-files BEFORE AFTER
 code-tree impact SNAPSHOT (--file PATH ... | --node ID ...) [--budget N]
+code-tree trace SNAPSHOT --source ROOT --at FILE:LINE:COLUMN [--at ...] [--direction backward|forward|both] [--budget N]
 code-tree path SNAPSHOT FROM TO [--budget N]
 )";
 
 // Parse strict decimal integers instead of accepting prefixes or negative limits.
-size_t positive(Text value) {
+size_t positive(Text value,size_t limit=10000) {
     size_t n=0;
     auto end=value.data()+value.size();
     auto result=std::from_chars(value.data(),end,n);
-    if (result.ec!=std::errc{} || result.ptr!=end || !n || n>10000)
-        throw std::invalid_argument("expected an integer from 1 to 10000");
+    if (result.ec!=std::errc{} || result.ptr!=end || !n || n>limit)
+        throw std::invalid_argument("expected an integer from 1 to "+std::to_string(limit));
     return n;
 }
 
@@ -75,11 +77,37 @@ ImpactRequest impact_request(const std::vector<Text>& args) {
         if (args[i]=="--file") request.files.push_back(value);
         else if (args[i]=="--node") request.nodes.push_back(value);
         else if (args[i]=="--budget" && !budget) {
-            request.budget=positive(value);
+            request.budget=positive(value,100000);
             budget=true;
         } else throw std::invalid_argument("invalid impact option");
     }
     return request;
+}
+
+// Accept a cursor inside an identifier, including a point on a null check.
+void trace_values(const std::vector<Text>& args) {
+    trace::Request request;
+    Text root;
+    bool direction=false,budget=false;
+    for (size_t i=2;i<args.size();i+=2) {
+        if (i+1==args.size() || args[i+1].empty())
+            throw std::invalid_argument("missing trace option value");
+        auto value=args[i+1];
+        if (args[i]=="--source" && root.empty()) root=value;
+        else if (args[i]=="--at") request.points.emplace_back(value);
+        else if (args[i]=="--direction" && !direction) {
+            if (value=="forward") request.direction=trace::Direction::forward;
+            else if (value=="both") request.direction=trace::Direction::both;
+            else if (value!="backward") throw std::invalid_argument("invalid trace direction");
+            direction=true;
+        } else if (args[i]=="--budget" && !budget) {
+            request.budget=positive(value,100000);
+            budget=true;
+        } else throw std::invalid_argument("invalid trace option");
+    }
+    if (root.empty()) throw std::invalid_argument("trace requires --source ROOT");
+    trace::Session session(args[1],trace::directory_loader(root));
+    session.query(request,std::cout);
 }
 
 // Resolve both generations before emitting the first path.
@@ -139,6 +167,7 @@ void execute(const std::vector<Text>& a) {
         cmd=="archive-space" || cmd=="archive-vacuum" ||
         cmd=="archive-read" || cmd=="archive-compact") return cli::archive_command(a);
     if (cmd=="changed-files") return changed(a);
+    if (cmd=="trace") return trace_values(a);
     // Read commands accept the same snapshot path in either storage form.
     // Pin one generation for every logical file opened by this command.
     bool read=cmd=="impact" || cmd=="profile" || cmd=="stats" || cmd=="export" || cmd=="verify" ||

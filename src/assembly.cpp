@@ -1,146 +1,134 @@
-#include "documents.hpp"
-#include <unordered_set>
+#include "assembly/program.hpp"
+#include "ir/flow.hpp"
 
 namespace ct::assembly {
-using namespace documents;
-using Names=std::unordered_set<View>;
+// Branch labels and implicit fallthroughs are confined to one function. Calls
+// always originate at its entry, even after a conditional or a local label.
+class Procedure {
+    struct Branch { Id source; View target; Pos pos; };
+    std::unordered_map<View,std::vector<Id>> labels;
+    std::vector<Branch> branches;
+    ir::Flow flow;
+    Id current=missing,node=missing;
 
-// GAS, NASM and MASM use different directive spelling. Preserve symbol case
-// while treating the instruction and directive vocabulary case-insensitively.
-static String opcode(View text) {
-    String result(text);
-    for (char& c:result) if (c>='A' && c<='Z') c+=32;
-    return result;
-}
-
-static View take(View& line) {
-    line=trim(line);
-    size_t i=0;
-    while (i<line.size() && (word(line[i]) || line[i]=='.' || line[i]=='$' || line[i]=='?')) ++i;
-    if (i>1024) throw Invalid{};
-    auto result=line.substr(0,i);
-    line=trim(line.substr(i));
-    return result;
-}
-
-// Exclude indirect operands and zero-link jumps. The optional first JAL
-// operand must designate the return register before the destination.
-static View destination(View op,View line) {
-    if (op!="call" && op!="callq" && op!="calll" && op!="bl" && op!="blx" && op!="jal" && op!="rcall") return {};
-    auto name=take(line);
-    if (op=="jal" && line.starts_with(",")) {
-        if (name!="ra" && name!="x1" && name!="$ra") return {};
-        line.remove_prefix(1);
-        name=take(line);
+    // A GAS number or MASM @@ can be declared repeatedly. Select the nearest
+    // definition in the requested direction, including a same-line back edge.
+    Id destination(const Branch& branch) const {
+        auto name=branch.target;
+        char direction=0;
+        if (name=="@F" || name=="@f" || name=="@B" || name=="@b") {
+            direction=(name.back()=='F' || name.back()=='f')?'f':'b';
+            name="@@";
+        } else if ((name.ends_with('f') || name.ends_with('b')) && decimal(name.substr(0,name.size()-1))) {
+            direction=name.back();
+            name.remove_suffix(1);
+        }
+        auto it=labels.find(name);
+        if (it==labels.end()) return missing;
+        const auto& ids=it->second;
+        if (!direction) return ids.size()==1?ids.front():missing;
+        auto next=std::upper_bound(ids.begin(),ids.end(),branch.source);
+        if (direction=='f') return next==ids.end()?missing:*next;
+        return next==ids.begin()?missing:*std::prev(next);
     }
-    if (op.starts_with("call") && (opcode(name)=="near" || opcode(name)=="far")) name=take(line);
-    if (name.empty() || name.starts_with('.') || (name.front()>='0' && name.front()<='9')) return {};
-    if (!line.empty() && !line.starts_with("@PLT") && !line.starts_with("@plt") && !line.starts_with("#") &&
-        !line.starts_with(";") && !line.starts_with("//") && !line.starts_with("@ ")) return {};
-    auto operand=opcode(name);
-    static const Names registers{"rax","rbx","rcx","rdx","eax","ebx","ecx","edx","rsi","rdi","rsp","rbp","lr","sp"};
-    if (registers.contains(operand) || ((operand[0]=='r' || operand[0]=='x') && operand.size()>1 &&
-        operand.find_first_not_of("0123456789",1)==String::npos)) return {};
-    return name;
-}
+
+public:
+    Id owner=missing;
+    View function;
+    bool locked=false;
+
+    // Register targets in listing order, without exposing branch labels as
+    // callable symbols. Consecutive labels can share a fallthrough path.
+    void label(Id id,View name) {
+        auto block=flow.block(id);
+        if (current!=missing) flow.fallthrough(current,block);
+        labels[name].push_back(block);
+        current=block;
+        node=id;
+    }
+
+    // A branch after a return starts a disconnected chain even if the
+    // assembler did not name a new basic block at that address.
+    void transfer(Transfer site,Pos pos) {
+        if (!site.target.empty()) {
+            if (current==missing) current=flow.block(node);
+            branches.push_back({current,site.target,pos});
+        }
+        if (site.action!=Action::conditional) current=missing;
+    }
+
+    // Delay all references until duplicate labels and forward targets are known.
+    void finish(Output& out) {
+        for (const auto& branch:branches) {
+            auto to=destination(branch);
+            if (to!=missing) flow.edge(branch.source,to,branch.pos);
+        }
+        flow.emit(out);
+    }
+};
 
 class Scanner {
     const File& file;
-    Names globals,defined;
+    Program program;
     Output out;
+    Lines positions;
     String local;
-    // Scan twice so a local definition wins over a same-named export in
-    // another file. Only explicit global labels participate in shared lookup.
-    void pass(bool emit) {
-        Lines lines(file.text);
-        Id owner=missing;
-        bool data=false,block=false,macro=false;
-        while (!lines.rest.empty()) {
-            auto line=trim(lines.next());
-            while (block || line.starts_with("/*")) {
-                auto end=line.find("*/");
-                block=end==View::npos;
-                if (block) { line={}; break; }
-                line=trim(line.substr(end+2));
-            }
-            if (line.starts_with('%')) line.remove_prefix(1);
-            auto first=take(line);
-            if (first.empty()) continue;
-            auto op=opcode(first);
-            if (op==".macro" || op=="macro") macro=true;
-            if (op==".endm" || op=="endmacro") { macro=false; continue; }
-            if (macro) continue;
-            if (op==".global" || op==".globl" || op=="global" || op=="public" || op==".weak") {
-                while (!line.empty()) {
-                    auto label=take(line);
-                    if (label.empty()) break;
-                    if (globals.size()>=131072) throw Invalid{};
-                    if (!emit) globals.insert(label);
-                    if (!line.starts_with(',')) break;
-                    line.remove_prefix(1);
-                }
-                continue;
-            }
-            if (op==".section" || op=="section" || op=="segment") {
-                // Mach-O __TEXT includes metadata and constants as well as code.
-                auto segment=opcode(take(line));
-                if (segment=="__text" && line.starts_with(',')) {
-                    line.remove_prefix(1);
-                    data=take(line)!="__text";
-                } else data=!segment.starts_with(".text") && segment!="text" && segment!=".init" && segment!=".fini";
-                owner=missing;
-                continue;
-            }
-            if (op==".data" || op==".bss" || op==".rodata" || op==".text" || op==".code") {
-                data=op!=".text" && op!=".code";
-                owner=missing;
-                continue;
-            }
-            if (data) continue;
-            auto copy=line;
-            auto second=opcode(take(copy));
-            if (op==".size" || op==".cfi_endproc" || op==".endfunc" || second=="endp") {
-                owner=missing;
-                continue;
-            }
-            if (line.starts_with(':') || second=="proc") {
-                // Local branch targets do not change ownership of later calls.
-                bool entry=!first.starts_with('.') && !first.starts_with("LBB") &&
-                    !first.starts_with("Ltmp") && !first.starts_with("Lfunc_") &&
-                    !(first.front()>='0' && first.front()<='9');
-                if (!emit && entry) {
-                    if (defined.size()>=131072) throw Invalid{};
-                    defined.insert(first);
-                    if (second=="proc" && opcode(take(copy))!="private") globals.insert(first);
-                }
-                if (emit && entry) {
-                    owner=out.node(lines.location(first),first,"function");
-                    out.define(owner,local+String(first));
-                    if (globals.contains(first)) out.define(owner,"asm:export:"+String(first));
-                }
-                if (second=="proc" || line.empty()) continue;
-                line.remove_prefix(1);
-                op=opcode(take(line));
-            }
-            if (!emit || owner==missing) continue;
-            auto dest=destination(op,line);
-            if (dest.empty()) continue;
-            auto key=(defined.contains(dest)?local:"asm:export:")+String(dest);
-            out.use(owner,lines.location(dest),dest,key);
-        }
-        if (block) throw Invalid{};
+    Procedure procedure;
+
+    // Start a fresh scope at each entry or explicit section/procedure boundary.
+    void close() {
+        procedure.finish(out);
+        procedure=Procedure{};
     }
+
+    // Preserve the export and file-private namespaces used by the resolver.
+    void label(View name,Pos pos) {
+        if (program.object(name)) {
+            close();
+        } else if (program.entry(name,procedure.owner!=missing,procedure.locked)) {
+            close();
+            auto id=out.node(pos,name,"function");
+            out.define(id,local+String(name));
+            if (program.globals.contains(name)) out.define(id,"asm:export:"+String(name));
+            procedure.function=name;
+            procedure.owner=id;
+            procedure.locked=program.functions.contains(name);
+            procedure.label(id,name);
+        } else if (procedure.owner!=missing) {
+            auto signature=String(procedure.function)+"::"+String(name);
+            auto id=out.node(pos,name,"label",signature);
+            out.local_link(procedure.owner,id,pos,"contains");
+            procedure.label(id,name);
+        }
+    }
+
 public:
-    explicit Scanner(const File& input):file(input),out(file,"native-assembly"),local("asm:file:"+file.path+":") {}
+    explicit Scanner(const File& input):file(input),program(file),out(file,"native-assembly"),
+        positions(file.text),local("asm:file:"+file.path+":") {}
+
+    // A local definition shadows same-named exports before and after the call.
     Facts run() {
-        pass(false);
-        pass(true);
+        for (auto site:program.sites) {
+            auto name=site.target;
+            Pos pos{};
+            if (!name.empty()) pos=program.position(positions,file.text,name);
+            if (site.action==Action::end) close();
+            else if (site.action==Action::label) label(name,pos);
+            else if (procedure.owner==missing) continue;
+            else if (site.action==Action::begin) procedure.locked=true;
+            else if (site.action==Action::call) {
+                auto key=(program.defined.contains(name)?local:"asm:export:")+String(name);
+                out.use(procedure.owner,pos,name,key);
+            } else procedure.transfer(site,pos);
+        }
+        procedure.finish(out);
         return out.finish();
     }
 };
 }
 
 namespace ct {
+// Publish nothing from malformed or over-budget input.
 Facts scan_assembly(const File& file) {
     try { return assembly::Scanner(file).run(); }
     catch (const symbols::Invalid&) {

@@ -190,12 +190,14 @@ std::string resolve_alias(const Project& project,Text specifier) {
 
 // Keep a module's anchor distinct from a declaration at the first token.
 void add_module(const File& file,Facts& facts,bool project) {
-    // Rattle and AnTT already export a file module for basic-mode imports.
-    // Its local ID is referenced by the scanner's containment links.
+    // Proof language scanners already export a module for basic-mode imports.
+    // Keep its local ID so containment edges survive semantic enrichment.
     if (!project && !facts.nodes.empty()) {
         const auto& last=facts.nodes.back();
         if (last.kind=="module" && last.name==file.path &&
-            (last.provider=="native-rattle" || last.provider=="native-antt")) return;
+            (last.provider=="native-rattle" || last.provider=="native-antt" ||
+             last.provider=="native-lean" || last.provider=="native-agda" ||
+             last.provider=="native-idris")) return;
     }
     Id column=1;
     for (auto& node:facts.nodes)

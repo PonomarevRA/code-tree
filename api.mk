@@ -25,6 +25,9 @@ $(OUT)/api-test: qa/c_api.c include/code_tree.h $(API_LIB)
 # for those builds so no sanitizer is injected into the system Python process.
 test-api: $(OUT)/api-test
 	$(API_PYTHON) -B qa/c_api.py $< $(if $(findstring -fsanitize,$(CXXFLAGS)),,$(API_LIB))
+ifeq ($(findstring -fsanitize,$(CXXFLAGS)),)
+	$(API_PYTHON) -B qa/flow_api.py $(API_LIB)
+endif
 
 test-api-dotnet: $(OUT)/api-test
 	# Keep long-lived compiler servers from inheriting a parallel make job pipe.
@@ -77,6 +80,7 @@ endif
 .PHONY: analyze-rattle
 analyze-rattle: all
 	@test -n "$(RATTLE_ROOT)" || { echo 'Set RATTLE_ROOT to the anthropics/rattle checkout' >&2; exit 1; }
+	python3 -B qa/rattle_reference_checks.py $(OUT)/code-tree "$(RATTLE_ROOT)"
 	python3 -B qa/rattle_compiler.py $(OUT)/code-tree "$(RATTLE_ROOT)" $(if $(RATTLE_SNAPSHOT),--compiler-snapshot "$(RATTLE_SNAPSHOT)")
 
 # Reuse a supplied corpus. Optional earlier CLIs must read the same sources.
@@ -126,3 +130,7 @@ package-release: test-release test-sdk local local-lite grammar-packs
 	$(API_PYTHON) -B qa/package_release.py $(OUT) $(notdir $(API_LIB)) \
 		$(addprefix grammars/,$(addsuffix .so,$(PACKS))) \
 		$(addprefix sdk/examples/,$(notdir $(SDK_SOURCES))) $(addprefix sdk/,$(notdir $(SDK_GUIDES)))
+
+# Offline site comparison between two graphs of the same Rattle compiler input.
+$(OUT)/rattle-sites: qa/rattle_sites.cpp $(OUT)/libcodetree.a
+	$(CXX) $(CXXFLAGS) $(FLAGS) $^ $(DL) -o $@

@@ -52,7 +52,7 @@ class DependencyScope {
         }
     }
 
-    // A lexical JS re-export can have no nominal type facts at all.
+    // Lexical re-exports can have no nominal type facts at all.
     void forwarders(const Facts& facts) {
         Reader in{facts.declarations};
         while (!in.empty()) {
@@ -60,7 +60,8 @@ class DependencyScope {
             in.text();
             if (local==unknown) {
                 auto remote=in.text();
-                if (remote.starts_with("es:export:")) follow(std::string(remote));
+                if (remote.starts_with("es:export:") || remote.starts_with("rattle:route:"))
+                    follow(std::string(remote));
             } else {
                 in.number();
                 in.number();
@@ -85,7 +86,8 @@ public:
         for (size_t i=0;i<pending.size();++i) {
             Id id=pending[i];
             auto& entry=*entries.at(id);
-            if (!typed_provider(entry.first)) continue;
+            bool lean=entry.first.ends_with(".lean");
+            if (!typed_provider(entry.first) && !entry.first.ends_with(".rt") && !lean) continue;
             const Facts* facts;
             if (entry.second.dirty) facts=&dirty.at(id);
             else {
@@ -94,6 +96,13 @@ public:
                 cost+=facts->nodes.size()*(sizeof(Node)+entry.first.size());
                 if (cost>budget) return false;
                 budget-=cost;
+            }
+            // A Lean name can be exported by an indirect import. Collect
+            // every possible provider before the binder checks visibility.
+            if (lean) {
+                for (const auto& node:facts->nodes)
+                    if (node.kind=="lean-import") follow("includes:lean:"+node.name);
+                continue;
             }
             forwarders(*facts);
             object_keys(*facts,chained,[&](Text key){ follow("obj:"+std::string(key)); });

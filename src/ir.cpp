@@ -1,5 +1,5 @@
 #include "documents.hpp"
-#include <unordered_set>
+#include "ir/llvm.hpp"
 
 namespace ct {
 std::string ir_provider(std::string_view path) {
@@ -15,7 +15,6 @@ std::string ir_provider(std::string_view path) {
 
 namespace ct::ir {
 using namespace documents;
-struct Token { View text; Id end=missing; };
 
 // Preserve quoted symbol names only where the notation permits them.
 // Other strings are opaque, even when they contain whole instructions.
@@ -52,6 +51,29 @@ class Lexer {
         tokens.push_back({text});
     }
 
+    // Skip escaped bytes before testing for the closing quote. A dangling
+    // escape or missing delimiter invalidates the complete file.
+    size_t quoted(size_t start) const {
+        for (size_t i=start+1;i<rest.size();++i) {
+            if (rest[i]==rest[start]) return i+1;
+            if (rest[i]=='\\') ++i;
+        }
+        throw Invalid{};
+    }
+
+    // Keep LLVM sigils attached. A name like %call cannot become an
+    // instruction, and quotes protect punctuation in @"@" or %"(".
+    void llvm_symbol() {
+        size_t n=1;
+        if (rest.size()>1 && rest[1]=='"') n=quoted(1);
+        else {
+            while (n<rest.size() && (word(rest[n]) || rest[n]=='.' || rest[n]=='$')) ++n;
+        }
+        add(rest.substr(0,n));
+        rest.remove_prefix(n);
+    }
+
+    // Consume one comment, literal, identifier or delimiter in the active dialect.
     void token() {
         char c=rest.front();
         if (space(c)) { rest.remove_prefix(1); return; }
@@ -61,19 +83,16 @@ class Lexer {
         }
         if (cil && rest.starts_with("/*")) { block("/*","*/"); return; }
         if (wat && rest.starts_with("(;")) { block("(;",";)"); return; }
+        if (!wat && !cil && (c=='@' || c=='%')) { llvm_symbol(); return; }
         if (c=='"' || (cil && c==39)) {
-            size_t n=1;
-            while (n<rest.size() && rest[n]!=c) {
-                if (rest[n]=='\\') ++n;
-                ++n;
-            }
-            if (n>=rest.size()) throw Invalid{};
-            bool symbol=(cil && c==39) || (!wat && !cil && !tokens.empty() && tokens.back().text=="@");
-            auto label=symbol?rest.substr(1,n-1):View{};
+            auto n=quoted(0);
+            View label;
+            if (cil && c==39) label=rest.substr(1,n-2);
+            if (!wat && !cil && n<rest.size() && rest[n]==':') label=rest.substr(0,n);
             if (label=="(" || label==")" || label=="{" || label=="}" || label=="[" || label=="]")
                 throw Invalid{};
             add(label);
-            rest.remove_prefix(n+1);
+            rest.remove_prefix(n);
             return;
         }
         size_t n=0;
@@ -136,52 +155,6 @@ class Scanner {
                 bool symbol=dest.starts_with("$") && dest.size()>1;
                 if (dest.empty() || (!symbol && dest.find_first_not_of("0123456789")!=View::npos)) continue;
                 out.use(owner,pos(j+1),dest.substr(size_t(symbol)),prefix+String(dest));
-            }
-        }
-    }
-
-    // Direct LLVM targets have an @ symbol before the operand list.
-    // Never select a function passed as an argument of an indirect call.
-    Id llvm_name(Id i,Id end) const {
-        for (Id j=i+1;j<end && j-i<=128;j=next(j)) {
-            if (at(j)=="@") return at(j+2)=="(" && !at(j+1).empty()?j+1:missing;
-            if (at(j)=="%" && at(j+2)=="(") break;
-            if (at(j)=="define" || at(j)=="declare" || at(j)=="call" || at(j)=="=" ||
-                at(j)=="asm" || at(j)=="bitcast" || at(j)=="ret") break;
-        }
-        return missing;
-    }
-
-    // First identify private definitions so forward references stay local.
-    void llvm() {
-        struct Function { Id name,body; };
-        std::vector<Function> functions;
-        std::unordered_set<View> local;
-        for (Id i=0;i<size;++i) {
-            if (at(i)!="define" || at(i-1)=="@" || at(i-1)=="%") continue;
-            auto name=llvm_name(i,size);
-            if (name==missing) continue;
-            Id body=next(name+1);
-            while (body<size && body-name<4096 && at(body)!="{" && at(body)!="define" && at(body)!="declare")
-                body=next(body);
-            if (at(body)!="{") continue;
-            for (Id j=i+1;j<name;++j)
-                if (at(j)=="private" || at(j)=="internal") local.insert(at(name));
-            functions.push_back({name,body});
-            i=tokens[body].end;
-        }
-        auto key=[&](View name) {
-            return (local.contains(name)?"llvm:file:"+file.path+":":"llvm:export:")+String(name);
-        };
-        for (auto fn:functions) {
-            auto name=at(fn.name);
-            auto owner=out.node(pos(fn.name),name,"function");
-            out.define(owner,key(name));
-            for (Id j=fn.body+1;j<tokens[fn.body].end;++j) {
-                if (at(j)!="call" && at(j)!="invoke" && at(j)!="callbr") continue;
-                if (at(j-1)=="%" || at(j-1)=="@") continue;
-                auto target=llvm_name(j,tokens[fn.body].end);
-                if (target!=missing) out.use(owner,pos(target),at(target),key(at(target)));
             }
         }
     }
@@ -278,7 +251,7 @@ public:
         tokens(Lexer(file.text,lang).run()),size(Id(tokens.size())),out(file,lang),positions(file.text) {}
     Facts run() {
         if (lang=="native-wat") wat(0,size,"wat:"+file.path+":");
-        else if (lang=="native-llvm") llvm();
+        else if (lang=="native-llvm") Llvm(file,tokens,out).scan();
         else cil(0,size,{},false,0);
         return out.finish();
     }

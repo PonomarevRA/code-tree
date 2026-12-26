@@ -8,7 +8,7 @@
 
 | Layer / Уровень | Version or mode / Версия или режим |
 | --- | --- |
-| CLI, native analyzer / Нативный CLI | `0.1.0`, index `CTI014`; `build` and `stream` |
+| CLI, native analyzer / Нативный CLI | `0.1.0`, index `CTI019`; `build` and `stream` |
 | Shared library / Динамическая библиотека | C ABI `1`; use a CLI and library built from the same revision / Используйте CLI и библиотеку из одной ревизии |
 | Native enhanced facts / Расширенные факты | `--semantic` |
 | Structural control nodes / Узлы синтаксической структуры | `--structure`; see [structure tests](../qa/structure.py) |
@@ -18,14 +18,15 @@
 
 ## Native fixture coverage / Покрытие нативных тестов
 
-The 94 rows below come from replaying [the language fixtures](../qa/language_v1.py) with Code Tree 0.1.0 / CTI014. Each row shows example inputs and a selection of observed node and edge kinds. A dash means the sample produced no edge of its own. The list includes the opt-in `native-inferred` route. Derived structural nodes from `--structure` are covered separately.
+The 99 rows below come from replaying [the language fixtures](../qa/language_v1.py) and the [MLIR](../qa/compiler_inputs/Walk.mlir) and [JIT](../qa/jit.py) examples with Code Tree 0.1.0 / CTI019. Each row shows example inputs and a selection of observed node and edge kinds. A dash means the sample produced no edge of its own. The list includes the opt-in `native-inferred` route. Derived structural nodes from `--structure` are covered separately.
 
-В 94 строках приведены результаты повторного запуска [языковых тестов](../qa/language_v1.py) с Code Tree 0.1.0 / CTI014. Для каждого маршрута указаны примеры входных файлов и часть полученных типов узлов и связей. Прочерк означает, что в примере маршрут не создал собственных рёбер. В список входит опциональный маршрут `native-inferred`. Производные узлы `--structure` проверяются отдельно.
+В 99 строках приведены результаты повторного запуска [языковых тестов](../qa/language_v1.py) и примеров [MLIR](../qa/compiler_inputs/Walk.mlir) и [JIT](../qa/jit.py) с Code Tree 0.1.0 / CTI019. Для каждого маршрута указаны примеры входных файлов и часть полученных типов узлов и связей. Прочерк означает, что в примере маршрут не создал собственных рёбер. В список входит опциональный маршрут `native-inferred`. Производные узлы `--structure` проверяются отдельно.
 
 | Provider / Обработчик | Example inputs / Примеры | Node kinds / Узлы | Edge kinds / Связи |
 | --- | --- | --- | --- |
 | `native-1cquery` | `Items.sdbl` | `external-table`, `query` | `reads` |
 | `native-abap` | `report.abap` | `form`, `program` | `calls` |
+| `native-agda` | `Base.agda`, `Main.agda` | `agda-definition`, `agda-data`, `agda-constructor` | `contains`, `uses`, `includes` |
 | `native-ant` | `build-base.xml`, `build.xml` | `ant-target`, `ant-project`, `module` | `contains`, `uses`, `calls`, `includes` |
 | `native-antlr` | `Lines.g4`, `Words.g4` | `antlr-lexer-rule`, `antlr-grammar`, `antlr-parser-rule` | `contains`, `uses`, `calls`, `includes` |
 | `native-antt` | `Lib.antt`, `Lib.antt` | `antt-definition`, `module`, `antt-import` | `contains`, `uses`, `includes` |
@@ -58,13 +59,16 @@ The 94 rows below come from replaying [the language fixtures](../qa/language_v1.
 | `native-groovy` | `App.groovy` | `method` | `calls` |
 | `native-handlebars` | `mail.hbs`, `header.hbs` | `template` | `includes` |
 | `native-helm` | `_helpers.tpl`, `test.yaml` | `helm-template`, `helm-helper` | `includes`, `reads` |
+| `native-idris` | `Base.idr`, `Main.idr` | `idris-data`, `idris-constructor`, `idris-definition` | `contains`, `uses`, `includes` |
 | `native-inferred` | `x.zzq` | `function` | `calls` |
 | `native-java` | `Lib.java` | `method` | `calls` |
 | `native-javascript` | `lib.js` | `function` | `calls` |
 | `native-jinja` | `base.j2`, `footer.j2` | `template`, `block`, `macro` | `contains`, `includes`, `calls`, `inherits` |
+| `native-jit` | `caller.jit.asm`, `lib.dasm` | `jit_method`, `basic_block`, `module` | `calls`, `contains` |
 | `native-kicad` | `board.kicad_pcb` | `component`, `footprint`, `net` | `connects`, `has_pad`, `references` |
 | `native-kotlin` | `Leaf.kt`, `Run.kt` | `function` | `calls` |
 | `native-lark` | `a.lark` | `lark-rule`, `lark-grammar`, `module` | `contains`, `calls` |
+| `native-lean` | `Base.lean`, `Main.lean` | `lean-namespace`, `lean-definition`, `lean-theorem` | `contains`, `uses`, `includes` |
 | `native-liquid` | `tile.liquid`, `header.liquid` | `template` | `includes` |
 | `native-lisp` | `x.lisp` | `function` | `calls` |
 | `native-llvm` | `entry.ll`, `tools.ll` | `function` | `calls` |
@@ -73,6 +77,7 @@ The 94 rows below come from replaying [the language fixtures](../qa/language_v1.
 | `native-markup` | `page.html`, `style.css` | `css-class`, `element` | `uses` |
 | `native-matlab` | `unit.m` | `function` | `calls` |
 | `native-metal` | `render.metal` | `metal-function`, `metal-kernel` | `calls` |
+| `native-mlir` | `Walk.mlir` | `module`, `function`, `basic_block` | `contains`, `calls`, `jumps_to`, `may_repeat` |
 | `native-move` | `token.move` | `function`, `module` | `contains`, `calls` |
 | `native-msbuild` | `a.csproj`, `b.csproj` | `project` | `depends_on` |
 | `native-mustache` | `doc.mustache`, `footer.mustache` | `template` | `includes` |

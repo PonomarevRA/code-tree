@@ -199,11 +199,17 @@ Bound bind_selected(const Files& files,Spool& spool,const Options& options,Activ
             } else candidates(spool,key,selected,stats);
         }
     }
+    // Lean imports and Rattle re-exports need transitive postings even with a plain CTBIND02
+    // directory. A truncated closure must fall back to the streaming pass.
+    bool routes=false;
+    for (auto& [id,_]:dirty)
+        if (entries[id]->first.ends_with(".rt") || entries[id]->first.ends_with(".lean")) { routes=true; break; }
     bool scoped=false;
     std::map<Id,Facts> loaded;
-    if (scope.typed() && spool.bindings->view().starts_with(resolution::typed_magic)) {
+    if (routes || (scope.typed() && spool.bindings->view().starts_with(resolution::typed_magic))) {
         resolution::DependencyScope closure(spool,stats,selected);
         scoped=closure.expand(entries,dirty,loaded,[&](const auto& entry){ return read(entry,spool,stats); });
+        if (routes && !scoped) return {};
     }
     Types types(entries,spool,stats);
     Scope indexes(types,options,spool.context);

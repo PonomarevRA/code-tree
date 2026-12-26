@@ -186,6 +186,8 @@ class Impact(unittest.TestCase):
         exact = invoke(*args, '2')
         self.assertEqual(exact['status'], 'complete')
         self.assertEqual(exact['visitedEdges'], 2)
+        self.assertEqual(invoke(*args, '100000'), exact)
+        invoke(*args, '100001', fail=True)
         self.assertEqual(exact['tests'], ['test_limit.py:2:5'])
 
     def test_invalid(self):
