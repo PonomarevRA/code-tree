@@ -157,6 +157,21 @@ class Profiles(unittest.TestCase):
         filtered = self.profiles(folder, '--min-confidence', threshold)
         self.assertEqual(filtered['zzq']['links'], links)
 
+    def test_probability_format(self):
+        """Apply one strict, locale-independent decimal grammar to both entry points."""
+        folder = self.build('decimals', {'f.zzq': 'fn pick(x){return x;} fn go(){return pick(1);}'})
+        model = folder.parent / 'probability.cal'
+        for value in ('0', '-0', '.25', '1.', '0.99', '5e-1', '1E+0', '5e-324'):
+            with self.subTest(value=value):
+                model.write_text(f'CTCAL1\n{value} 1\n')
+                invoke(CLI, 'profile', folder, '--calibration', model, '--min-confidence', value)
+        for value in ('+0.4', ' 0.5', '0.5 ', '0,5', '0x1p-1', '1e', '1e-9999',
+                      '2e+8', '-0.1', '1.01', '.', 'nan', 'inf', '0.5xyz'):
+            with self.subTest(value=value):
+                invoke(CLI, 'profile', folder, '--min-confidence', value, fail=True)
+                model.write_text(f'CTCAL1\n{value} 0\n')
+                invoke(CLI, 'profile', folder, '--calibration', model, fail=True)
+
     def test_uncertainty(self):
         """Equally supported peers split confidence and can be filtered out at query time."""
         files = {'x.zzq': 'fn pick(a) {return a;}',

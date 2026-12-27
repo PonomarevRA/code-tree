@@ -14,6 +14,7 @@
 #include "symbol_index.hpp"
 #include "stream.hpp"
 #include "profile_store.hpp"
+#include "profile/probability.hpp"
 #include "archive_cli.hpp"
 #include "archive_stats.hpp"
 #include "storage/scratch.hpp"
@@ -273,9 +274,7 @@ void execute(const std::vector<Text>& a) {
             }
             if (a[i]!="--min-confidence" || filtered) throw std::invalid_argument("invalid profile option");
             filtered=true;
-            auto end=a[i+1].data()+a[i+1].size();
-            auto parsed=std::from_chars(a[i+1].data(),end,minimum);
-            if (parsed.ptr!=end || parsed.ec!=std::errc{} || !std::isfinite(minimum) || minimum<0 || minimum>1)
+            if (!profile::probability(a[i+1],minimum))
                 throw std::invalid_argument("invalid confidence threshold");
         }
         return profile::render(a[1],minimum,std::cout,calibration);

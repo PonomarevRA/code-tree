@@ -1,7 +1,6 @@
 #pragma once
 #include "snapshot.hpp"
-#include <charconv>
-#include <cmath>
+#include "probability.hpp"
 
 namespace ct::profile {
 // Estimate the probability that a site has at least one correct candidate.
@@ -67,11 +66,10 @@ class Calibration {
             line.remove_suffix(6);
         }
         double score=0;
-        auto res=std::from_chars(line.data(),line.data()+line.size(),score);
-        auto label=line.substr(size_t(res.ptr-line.data()));
-        if (res.ec!=std::errc{} || !std::isfinite(score) || score<0 || score>1 ||
-            (label!=" 1" && label!=" 0")) throw std::invalid_argument("bad calibration sample");
-        return {index(score),label==" 1",cross};
+        if ((!line.ends_with(" 0") && !line.ends_with(" 1")) ||
+            !probability(line.substr(0,line.size()-2),score))
+            throw std::invalid_argument("bad calibration sample");
+        return {index(score),line.back()=='1',cross};
     }
 
 public:

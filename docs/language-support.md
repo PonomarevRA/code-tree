@@ -8,7 +8,7 @@
 
 | Layer / Уровень | Version or mode / Версия или режим |
 | --- | --- |
-| CLI, native analyzer / Нативный CLI | `0.1.0`, index `CTI021`; `build` and `stream` |
+| CLI, native analyzer / Нативный CLI | `0.1.1`, index `CTI021`; `build` and `stream` |
 | Shared library / Динамическая библиотека | C ABI `1`; use a CLI and library built from the same revision / Используйте CLI и библиотеку из одной ревизии |
 | Native enhanced facts / Расширенные факты | `--semantic` |
 | Structural control nodes / Узлы синтаксической структуры | `--structure`; see [structure tests](../qa/structure.py) |
