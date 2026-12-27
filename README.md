@@ -1,5 +1,7 @@
 # Code Tree
 
+[Download 0.1.0](https://github.com/PonomarevRA/code-tree/releases/tag/v0.1.0) · CTI021 · C ABI 1. Rebuild older indexes from source before updating them. See [migration details](docs/first-release.md).
+
 **Code Tree builds a local call and dependency graph from source code.** Use the C++20 CLI or C API to find callers, follow a path, and see which symbols a change can reach. The native build reads a directory or a stream of files without a model, database server, or project build.
 
 [Русский](README.ru.md) · [Quickstart](#try-it-locally) · [Choose a mode](#choose-a-mode) · [Language support](#language-support) · [Graph examples](docs/gallery/README.md) · [Atlas and MCP](#code-atlas-and-mcp) · [C API](include/code_tree.h) · [Cite](CITATION.cff) · [MIT](LICENSE)
@@ -55,7 +57,7 @@ Look for `Items[].Num` in `projection`. A `partial` result identifies gaps in th
 
 ## Language support
 
-The matrix describes Code Tree **0.1.0 / CTI019**. Each row names examples of graph facts covered by the native CLI. Use `--semantic` for the additional binding and domain facts described here. The Tree-sitter column names optional packs for `code-tree-local-lite`. A dash means there is no bundled pack for that row.
+The examples in the matrix were recorded with Code Tree **0.1.0 / CTI019**. Each row names examples of graph facts covered by the native CLI. Use `--semantic` for the additional binding and domain facts described here. The Tree-sitter column names optional packs for `code-tree-local-lite`. A dash means there is no bundled pack for that row.
 
 | Language or format | Native facts | Tree-sitter pack | Example | Evidence |
 | --- | --- | --- | --- | --- |

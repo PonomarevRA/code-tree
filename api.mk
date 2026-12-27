@@ -23,10 +23,10 @@ $(OUT)/api-test: qa/c_api.c include/code_tree.h $(API_LIB)
 
 # The instrumented shared object needs a sanitizer host. Use the C test alone
 # for those builds so no sanitizer is injected into the system Python process.
-test-api: $(OUT)/api-test
+test-api: $(OUT)/api-test $(OUT)/code-tree
 	$(API_PYTHON) -B qa/c_api.py $< $(if $(findstring -fsanitize,$(CXXFLAGS)),,$(API_LIB))
 ifeq ($(findstring -fsanitize,$(CXXFLAGS)),)
-	$(API_PYTHON) -B qa/flow_api.py $(API_LIB)
+	$(API_PYTHON) -B qa/flow_api.py $(API_LIB) $(OUT)/code-tree
 endif
 
 test-api-dotnet: $(OUT)/api-test

@@ -35,6 +35,7 @@ public:
     bool enabled(uint32_t group) const { return (blocks&group)!=0; }
     Id statement(Id parent,Point at,Text kind);
     Id declaration(Point p) const;
+    Id callback(Point p) const;
     void attach(Id parent,Id child);
     Id add(Id parent,Point at,Text kind,Text name={});
     void transfer(Id from,Id to,Point at,Text name,Text relation);

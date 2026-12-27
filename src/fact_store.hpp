@@ -28,8 +28,8 @@ Facts unpack(const std::string& path,Text data);
 std::string summary(const Facts& f);
 void strings(Writer& out,const std::vector<std::string>& keys);
 void release_keys(Unit& unit,Spool& spool);
-// Comparing source directories does not reuse old syntax evidence.
-enum class CacheUse { update,inspect };
+// Pack validates stored companions without requiring the original syntax engine.
+enum class CacheUse { update,inspect,pack };
 void load_cache(Options& options,Spool& spool,CacheUse use=CacheUse::update);
 // Open one group for an existing source. Expand before wider edits or binding.
 bool open_page(const Options&,Files&,Spool&,Text path);

@@ -4,7 +4,7 @@
 
 namespace ct::testing {
 using namespace embedded;
-void pytest(const File& file,Facts& facts);
+void python(const File& file,Facts& facts);
 
 // Inspect active tokens already validated by the respective language scanner.
 // Track explicit imports so similarly named application attributes do not match.

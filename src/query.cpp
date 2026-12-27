@@ -2,8 +2,6 @@
 #include <algorithm>
 #include <cwctype>
 #include <ostream>
-#include <unordered_map>
-#include <queue>
 #include <unordered_set>
 
 namespace ct {
@@ -117,45 +115,29 @@ void dump(std::ostream& out,const Snapshot& s) {
     out << "]}";
 }
 
-// Bound working memory by explored edges, independent of total graph size.
-void path(std::ostream& out,const Snapshot& s,Id start,Id goal,size_t budget) {
-    std::queue<Id> todo;
-    std::unordered_map<Id,Id> via;
-    via.emplace(start,unknown);
-    todo.push(start);
-    while (!todo.empty() && !via.contains(goal)) {
-        auto n=s.node(todo.front());
-        todo.pop();
-        for (size_t j=0;j<n.count;++j) {
-            size_t slot=n.first+j;
-            auto c=s.call(slot);
-            if (c.target==unknown) continue;
-            if (!budget) {
-                out << R"({"status":"budget-exhausted","path":null})";
-                return;
-            }
-            --budget;
-            if (via.emplace(c.target,Id(slot)).second) todo.push(c.target);
-            if (c.target==goal) break;
-        }
+struct PathStep {
+    Id node, slot;
+    size_t parent, depth;
+};
+
+// First arrival fixes both the predecessor and the exact parallel site.
+// Follow queue indices so reverse steps never change the underlying edge.
+std::vector<Id> route(const std::vector<PathStep>& queue) {
+    std::vector<Id> slots(queue.back().depth);
+    for (size_t i=queue.size()-1;i!=0;i=queue[i].parent)
+        slots[queue[i].depth-1]=queue[i].slot;
+    return slots;
+}
+
+// Resolve the CLI status separately from the length of a successful route.
+Text path_status(PathStatus status) {
+    switch (status) {
+        case PathStatus::found: return "found";
+        case PathStatus::no_path: return "no-path";
+        case PathStatus::depth_exhausted: return "depth-exhausted";
+        case PathStatus::budget_exhausted: return "budget-exhausted";
     }
-    if (!via.contains(goal)) {
-        out << R"({"status":"no-path","path":null})";
-        return;
-    }
-    std::vector<Id> route;
-    for (Id id=goal;id!=start;) {
-        if (route.size()>=via.size()) throw std::runtime_error("invalid predecessor");
-        Id slot=via.at(id);
-        route.push_back(slot);
-        id=s.call(slot).source;
-    }
-    out << R"({"status":"found","path":[)";
-    for (auto it=route.rbegin();it!=route.rend();++it) {
-        if (it!=route.rbegin()) out << ',';
-        edge(out,s,s.call(*it));
-    }
-    out << "]}";
+    throw std::invalid_argument("invalid path status");
 }
 
 // Depth-first traversal of containment only. Keep the active path explicit
@@ -217,6 +199,56 @@ void rows(std::ostream& out,const Snapshot& s, Text command,Text key,size_t limi
 }
 }
 
+// A FIFO queue and one predecessor per visited node bound memory by the
+// search budget, independently of the size of the mapped snapshot.
+PathResult shortest_path(const Snapshot& graph,Id start,Id goal,PathRequest request) {
+    if (start>=graph.size() || goal>=graph.size())
+        throw std::invalid_argument("invalid path endpoint");
+    if (start==goal) return {PathStatus::found,0,{}};
+    std::unordered_set<Id> seen{start};
+    std::vector<PathStep> queue{{start,unknown,0,0}};
+    size_t examined=0;
+    for (size_t i=0;i<queue.size();++i) {
+        const auto current=queue[i]; // Enqueuing a neighbor can reallocate the vector.
+        auto node=graph.node(current.node);
+        size_t outgoing=request.direction==PathDirection::reverse ? 0 : node.count;
+        size_t incoming=request.direction==PathDirection::forward ? 0 : node.incoming;
+        for (size_t j=0;j<outgoing+incoming;++j) {
+            bool reverse=j>=outgoing;
+            Id slot=reverse ? graph.incoming(node.reverse+(j-outgoing)) : node.first+j;
+            auto call=graph.call(slot);
+            if (call.target==unknown) continue;
+            if (examined==request.budget) return {PathStatus::budget_exhausted,examined,{}};
+            ++examined;
+            Id next=reverse ? call.source : call.target;
+            if (!seen.insert(next).second) continue;
+            // All vertices within the cap are already known when this level
+            // is dequeued. A cycle or leaf alone does not truncate a search.
+            if (current.depth==request.depth) return {PathStatus::depth_exhausted,examined,{}};
+            queue.push_back({next,slot,i,current.depth+1});
+            if (next==goal) return {PathStatus::found,examined,route(queue)};
+        }
+    }
+    return {PathStatus::no_path,examined,{}};
+}
+
+// Write successful sites in traversal order, retaining the export edge shape.
+// A miss or a limit has no route, unlike the empty path from a node to itself.
+void write_path(const Snapshot& graph,const PathResult& result,std::ostream& out) {
+    out << R"({"status":)" << quote(path_status(result.status))
+        << R"(,"examined":)" << result.examined << R"(,"path":)";
+    if (result.status!=PathStatus::found) {
+        out << "null}";
+        return;
+    }
+    out << '[';
+    for (size_t i=0;i<result.slots.size();++i) {
+        if (i) out << ',';
+        edge(out,graph,graph.call(result.slots[i]));
+    }
+    out << "]}";
+}
+
 // Keep overloads distinct and preserve revision-local order.
 void symbol_rows(const Snapshot& graph,const std::vector<Id>& ids,size_t limit,std::ostream& out) {
     out<<R"({"rows":[)";
@@ -235,7 +267,10 @@ void query(const Snapshot& s, Text cmd,Text key,Text target,size_t limit,std::os
     } else if (cmd=="export") dump(out,s);
     else if (cmd=="node") vertex(out,s,s.find(key));
     else if (cmd=="tree") tree(out,s,s.find(key),limit);
-    else if (cmd=="path") path(out,s,s.find(key),s.find(target),limit);
+    else if (cmd=="path") {
+        auto result=shortest_path(s,s.find(key),s.find(target),{PathDirection::forward,limit,limit});
+        write_path(s,result,out);
+    }
     else if (cmd=="search" || cmd=="callers" || cmd=="callees") rows(out,s,cmd,key,limit);
     else throw std::invalid_argument("unknown command");
     out << '\n';

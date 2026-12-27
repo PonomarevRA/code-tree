@@ -76,6 +76,76 @@ def led():
         self.edit({'test_led.py':source.replace('@pytest.fixture','')})
         self.assertFalse(any(k=='uses_fixture' for _,k,_ in self.graph()))
 
+    def test_unittest_direct_base(self):
+        """Resolve explicit bases without invoking a runner or trusting file names."""
+        from stream import invoke
+        src = '''import unittest as u
+from unittest import TestCase as Base
+def live(): pass
+class Runner(u.TestCase):
+    def test_live(self):
+        live()
+        def test_nested(): pass
+    def helper(self): pass
+class Async(Base):
+    async def test_async(self): pass
+class Other:
+    def test_helper(self): pass
+class Shadow(TestCase):
+    def test_unknown(self): pass
+from vendor import TestCase as Base
+class Local(Base):
+    def test_local(self): pass
+u = 0
+class FalseCase(u.TestCase):
+    def test_shadow(self): pass
+'''
+        overlap = '''import unittest
+class TestReal(unittest.TestCase):
+    def test_shared(self): pass
+def test_free(): pass
+'''
+        self.start({'runner.py':src, 'test_overlap.py':overlap}, '--semantic')
+        self.graph()
+        def tests():
+            """Retain the framework and detect duplicate target classifications."""
+            return sorted((self.nodes[e['target']]['name'], e['name']) for e in self.edges
+                          if e['relation'] == 'test_case')
+        self.assertEqual(tests(), [('test_async','unittest.TestCase'),('test_free','pytest'),
+                                 ('test_live','unittest.TestCase'),('test_shared','unittest.TestCase')])
+        report = invoke(kernel.CLI, 'impact', self.current, '--node', 'runner.py:3:5')
+        self.assertEqual(report['tests'], ['runner.py:5:9'])
+        self.edit({'runner.py':src.replace('import unittest as u', 'import other as u')})
+        self.graph()
+        self.assertNotIn(('test_live','unittest.TestCase'), tests())
+        self.edit({'runner.py':src})
+        self.graph()
+        self.assertIn(('test_live','unittest.TestCase'), tests())
+
+    def test_unittest_alias_reassignment(self):
+        """Follow simple imports and invalidate every assigned target before the class."""
+        src = """from unittest import TestCase as Case
+import vendor
+Alias = Case = vendor.TestCase
+class X(Case):
+    def test_vendor_base(self): pass
+import unittest as u
+u, other = vendor, 1
+class Y(u.TestCase):
+    def test_vendor_module(self): pass
+import unittest; import os
+class Direct(unittest.TestCase):
+    def test_direct(self): pass
+import unittest.case as unit
+class AliasCase(unit.TestCase):
+    def test_submodule(self): pass
+"""
+        self.start({'runner.py': src}, '--semantic')
+        self.assertCountEqual([t for _,k,t in self.graph() if k=='test_case'], ['test_direct','test_submodule'])
+        self.edit({'runner.py': src.replace('u, other = vendor, 1','other = 1')})
+        self.assertCountEqual([t for _,k,t in self.graph() if k=='test_case'],
+                              ['test_direct','test_submodule','test_vendor_module'])
+
     def test_ambiguous_markers(self):
         """Respect package scopes, grouped attributes, alias and class fixture resolution."""
         self.start({

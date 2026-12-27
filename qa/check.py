@@ -79,6 +79,58 @@ class Native(unittest.TestCase):
         cli('build', ROOT / 'examples', folder, fails=True)
         self.assertEqual(meta, cli('stats', folder))
 
+    def test_shortest_path(self):
+        """
+        Check stable ties, original call sites and mixed traversal on a diamond.
+        """
+        graph = self.build({'route.py': (
+            'def start(): external(); left(); left(); right()\n'
+            'def left(): goal()\n'
+            'def right(): goal()\n'
+            'def goal(): pass\n'
+            'def side(): goal()\n'
+        )}, '--incremental', '--segmented')
+        ids = {node['name']: node['id'] for node in graph['nodes']}
+        start, left, goal, side = (ids[name] for name in ('start', 'left', 'goal', 'side'))
+        path = ('path', self.folder)
+        first, parallel, _, finish, _, last = graph['links']
+        self.assertLess(first['column'], parallel['column'])
+        hit = cli(*path, start, goal, '--depth', '2', '--budget', '4')
+        self.assertEqual(hit, {'status': 'found', 'examined': 4, 'path': [first, finish]})
+        self.assertEqual(cli(*path, start, goal, '--direction', 'forward'), hit)
+        self.assertEqual(cli(*path, start, left, '--budget', '1')['path'], [first])
+        self.assertEqual(cli(*path, start, goal, '--budget', '3'),
+                         {'status': 'budget-exhausted', 'examined': 3, 'path': None})
+        self.assertEqual(cli(*path, start, goal, '--depth', '1')['status'], 'depth-exhausted')
+        self.assertEqual(cli(*path, goal, start, '--direction', 'reverse', '--depth', '2')['path'],
+                         [finish, first])
+        self.assertEqual(cli(*path, start, side)['status'], 'no-path')
+        self.assertEqual(cli(*path, start, side, '--direction', 'reverse')['status'], 'no-path')
+        self.assertEqual(cli(*path, start, side, '--direction', 'both', '--depth', '3')['path'],
+                         [first, finish, last])
+
+    def test_path_limits(self):
+        """
+        Distinguish cutoffs from exhausting a component at exactly the limit.
+        """
+        self.build({'cycle.py': 'def a(): b()\ndef b(): a()\ndef leaf(): missing()\n'})
+        first, second, leaf = ('cycle.py:1:5', 'cycle.py:2:5', 'cycle.py:3:5')
+        path = ('path', self.folder)
+        self.assertEqual(cli(*path, first, first, '--depth', '0'),
+                         {'status': 'found', 'examined': 0, 'path': []})
+        self.assertEqual(cli(*path, first, second, '--depth', '0')['status'], 'depth-exhausted')
+        self.assertEqual(cli(*path, first, leaf, '--depth', '1', '--budget', '2'),
+                         {'status': 'no-path', 'examined': 2, 'path': None})
+        self.assertEqual(cli(*path, leaf, first, '--depth', '0')['status'], 'no-path')
+        self.assertEqual(cli(*path, first, second, '--direction', 'both')['path'][0]['source'], first)
+        for options in [('--depth', '-1'), ('--depth', '2x'), ('--depth', '10001'),
+                        ('--depth', '0', '--depth', '1'), ('--direction', 'backward'),
+                        ('--direction', 'both', '--direction', 'both'), ('--depth',),
+                        ('--budget', '0'), ('--budget', '1', '--budget', '2'), ('--limit', '1')]:
+            with self.subTest(options=options):
+                cli(*path, first, second, *options, fails=True)
+        cli(*path, first, 'absent:1:1', '--depth', '0', fails=True)
+
     def test_old_snapshot(self):
         """Reject a valid pre-release flat graph and never publish a conversion."""
         def checksum(data):

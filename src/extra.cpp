@@ -4,6 +4,7 @@
 #include "cpp_imports.hpp"
 #include "cpp_hierarchy.hpp"
 #include "context.hpp"
+#include "objects.hpp"
 #include "embedded.hpp"
 #include "boards.hpp"
 #include "lisp.hpp"
@@ -83,6 +84,7 @@ struct Function {
     bool exported=false;
     bool default_export=false;
     Index go_params=none;
+    bool callback=false;
 };
 
 // File-scoped two-stage collector. Imported bindings are gathered before walking
@@ -105,9 +107,11 @@ class Scanner {
     struct NamespaceScope {
         String prefix;
         Names functions;
-        const Names* shadows=nullptr;
+        const Params* locals=nullptr;
     };
     std::unordered_map<Index,Index> nested_ends;
+    std::vector<std::pair<Id,Id>> callback_owners;
+    ScriptArrows* arrows=nullptr;
     struct Factory { View type; Id minimum,maximum; };
     std::unordered_map<View,Factory> go_factories;
     std::vector<NamespaceScope> lexical;
@@ -396,6 +400,22 @@ class Scanner {
         if (reference) args.references.insert(at(name));
     }
 
+    // Destructuring binds values, not object keys or default expressions.
+    // Bail out on pathological nesting just as for nested declarations.
+    void script_bindings(Index pattern,Names& names,unsigned depth=0) const {
+        if (word(pattern)) { names.insert(at(pattern)); return; }
+        if (at(pattern)!="{" && at(pattern)!="[") return;
+        if (depth>=80) throw Invalid{};
+        Index end=ts[pattern].mate;
+        for (Index i=pattern+1;i<end;) {
+            Index value=at(i)=="..." ? i+1 : i;
+            if (at(pattern)=="{" && at(next(value))==":") value=next(value)+1;
+            if (value<end) script_bindings(value,names,depth+1);
+            while (i<end && at(i)!=",") i=next(i);
+            ++i;
+        }
+    }
+
     // Count only top-level commas. Record lexical shadowing separately from arity.
     Params parameters(Index open,bool declaration) {
         Params args;
@@ -432,6 +452,7 @@ class Scanner {
                     if (script()) {
                         name=parameter_name(name);
                         if (name<limit && word(name)) bind_type(args.typed,name);
+                        else if (name<limit) script_bindings(name,args.shadows);
                     }
                     if (lang==Language::cpp && !c_source()) cpp_parameter(args,i,name,limit);
                     if (name<limit && word(name)) args.shadows.insert(at(name));
@@ -465,18 +486,37 @@ class Scanner {
         declarations.number(args.maximum);
     }
 
+    // Declarations after a comma may have no initializer. Keep the scan
+    // within a declaration and skip commas inside expressions and TS types.
+    void additional_bindings(Index first,Index end,Names& names) const {
+        for (Index i=first;i<end;) {
+            auto token=at(i);
+            if (token==";" || token=="}" || token==")" || token=="of" || token=="in") return;
+            if (token==",") script_bindings(i+1,names);
+            else if (i>first && ts[i].line>ts[i-1].line && at(i-1)!=",") return;
+            auto skip=token=="<" ? generic_end(i,end,true) : i;
+            i=skip>i ? skip : next(i);
+        }
+    }
+
     // Collect simple local names before resolving direct calls. An unsupported
     // callback is safer left unresolved than matched to a same-named global.
     void local_names(Function& fn) {
         std::vector<Index> declarations;
         for (Index j=fn.begin;j<fn.end;++j) {
-            if (script() && at(j)=="function") {
+            if (script() && !nested_ends.empty()) {
                 auto nested=nested_ends.find(j);
                 if (nested!=nested_ends.end()) { j=nested->second; continue; }
             }
-            if (!word(j)) continue;
             auto before=at(j-1);
-            if (script() && (before=="const" || before=="let" || before=="var" || before=="function")) {
+            bool variable=script() && (before=="const" || before=="let" || before=="var");
+            if (variable) additional_bindings(j,fn.end,fn.args.shadows);
+            if (script() && before=="catch" && at(j)=="(") script_bindings(j+1,fn.args.shadows);
+            if (!word(j)) {
+                if (variable) script_bindings(j,fn.args.shadows);
+                continue;
+            }
+            if (variable || (script() && (before=="function" || before=="class"))) {
                 fn.args.shadows.insert(at(j));
                 declarations.push_back(j);
                 continue;
@@ -522,9 +562,20 @@ class Scanner {
     bool script_shadow(const Function& fn,View name) const {
         if (fn.args.shadows.contains(name)) return true;
         for (const auto& scope:lexical)
-            if (scope.shadows && (scope.shadows->contains(name) || scope.functions.contains(name)))
+            if (scope.locals && (scope.locals->shadows.contains(name) || scope.functions.contains(name)))
                 return true;
         return false;
+    }
+
+    // A closure captures the nearest binding, including an untyped parameter
+    // that hides a typed receiver outside it. Never search past such a binding.
+    const Params& receiver_scope(const Function& fn,View receiver) const {
+        if (!fn.callback || fn.args.shadows.contains(receiver)) return fn.args;
+        for (auto scope=lexical.rbegin();scope!=lexical.rend();++scope) {
+            if (scope->functions.contains(receiver)) break;
+            if (scope->locals && scope->locals->shadows.contains(receiver)) return *scope->locals;
+        }
+        return fn.args;
     }
 
     // Class statics, instance methods and constructors have separate slots.
@@ -539,7 +590,7 @@ class Scanner {
                 return key.empty() ? String{} : key+"#new";
             }
             for (auto scope=lexical.rbegin();scope!=lexical.rend();++scope) {
-                if (scope->shadows && scope->shadows->contains(name)) return {};
+                if (scope->locals && scope->locals->shadows.contains(name)) return {};
                 if (scope->functions.contains(name)) return scope->prefix+String(name);
             }
             auto it=imports.find(name);
@@ -565,7 +616,8 @@ class Scanner {
             auto base=scope_key+fn.owner.substr(0,fn.owner.size()-1);
             return base+(fn.is_static ? "#s:" : "#i:")+String(name);
         }
-        if (auto it=fn.args.typed.find(receiver);it!=fn.args.typed.end()) {
+        const auto& types=receiver_scope(fn,receiver).typed;
+        if (auto it=types.find(receiver);it!=types.end()) {
             if (it->second.empty()) return {};
             return it->second+"#i:"+String(name);
         }
@@ -920,10 +972,12 @@ class Scanner {
                     }
                 }
             }
+            if (script() && !nested_ends.empty()) {
+                auto child=nested_ends.find(j);
+                if (child!=nested_ends.end()) { j=child->second; continue; }
+            }
             if ((at(j)=="=>" || at(j)=="->") && at(j+1)=="{") { j=next(j+1)-1; continue; }
             if (at(j)=="function" || at(j)=="func") {
-                auto nested=nested_ends.find(j);
-                if (nested!=nested_ends.end()) { j=nested->second; continue; }
                 Index open=j+1;
                 if (word(open)) ++open;
                 if (at(open)=="(" && at(next(open))=="{") {
@@ -1023,6 +1077,181 @@ class Scanner {
             for (auto& owner:public_owners) advertise(owner+slot,id,fn.args);
     }
 
+    // Recognize one complete call argument. The callback owns a half-open
+    // range excluding its parameter list, the next argument and the caller.
+    void script_callback(Index first,Index end,std::vector<Function>& children) {
+        if (first>=end) return;
+        Index start=first, last=end-1;
+        while (at(start)=="(" && next(start)==end) {
+            ++start;
+            --end;
+        }
+        if (at(start)=="async" && at(start+1)!="=>") ++start;
+        bool traditional=at(start)=="function";
+        Index head=traditional ? start+1 : start;
+        if (lang==Language::ts) head=angles(head,end,true);
+        if (head>=end) return;
+        bool group=at(head)=="(";
+        if (!group && (traditional || !word(head))) return;
+        Index separator=next(head);
+        if (group && lang==Language::ts && at(separator)==":") {
+            auto limit=std::min(end,separator+128);
+            if (traditional) separator=body_after(separator,end);
+            else {
+                while (separator<limit && at(separator)!="=>") separator=next(separator);
+            }
+        }
+        if (separator>=end || (!traditional && at(separator)!="=>")) return;
+        Index body=traditional ? separator : separator+1;
+        if (body>=end) return;
+        if (at(body)=="{") {
+            if (next(body)!=end) return;
+            ++body;
+            --end;
+        } else if (traditional) return;
+        if (lexical.size()>=80) throw Invalid{};
+        charge(sizeof(Function));
+        Function fn{traditional ? start : separator,body,end,{},{},{}};
+        fn.callback=true;
+        if (group) fn.args=parameters(head,true);
+        else {
+            fn.args.minimum=fn.args.maximum=1;
+            fn.args.shadows.insert(at(head));
+        }
+        nested_ends.emplace(first,last);
+        children.push_back(std::move(fn));
+    }
+
+    // An expression can continue across a line after an operator or before
+    // a member access. A new identifier or block after a complete value
+    // starts a statement unless the identifier is a binary or TS operator.
+    bool script_statement_break(Index i) const {
+        if (ts[i].line==ts[i-1].line || (!word(i) && at(i)!="{")) return false;
+        static const Names operators{"in","instanceof","as","satisfies"};
+        static const Names prefixes{"await","new","typeof","void","delete","yield"};
+        if (operators.contains(at(i))) return false;
+        // A postfix update must share a line with its operand. A prefix
+        // update on its own still requires a value from the following line.
+        if (at(i-1)=="++" || at(i-1)=="--") {
+            if (i<2 || ts[i-2].line!=ts[i-1].line) return false;
+            --i;
+        }
+        if (operators.contains(at(i-1)) || prefixes.contains(at(i-1))) return false;
+        auto previous=at(i-1);
+        return word(i-1) || ts[i-1].literal || digit(previous.front()) ||
+               previous==")" || previous=="]" || previous=="}";
+    }
+
+    // A function stored or returned inside a callback is a separate scope.
+    // Do not assign its calls to the enclosing callback or infer invocation.
+    Index other_closure(Index i,Index end) const {
+        if (at(i)=="function") {
+            auto head=i+1;
+            if (word(head)) ++head;
+            if (at(head)!="(") return i;
+            auto body=body_after(next(head),end);
+            if (body>=end) return i;
+            return ts[body].mate;
+        }
+        if (at(i)!="=>") return i;
+        if (at(i+1)=="{") return ts[i+1].mate;
+        Index j=i+1;
+        while (j<end && at(j)!=";" && at(j)!="," && at(j)!=")" &&
+               at(j)!="]" && at(j)!="}") {
+            if (j>i+1 && script_statement_break(j)) break;
+            j=next(j);
+        }
+        return j-1;
+    }
+
+    // A colon can introduce a statement after a label or switch case.
+    // For nested object values, find the enclosing expression. Skip balanced
+    // keys and operands, and cap the lookbehind on long or ambiguous inputs.
+    bool script_object_position(Index brace) const {
+        Index limit=brace>128 ? brace-128 : 0;
+        while (at(brace-1)==":") {
+            Index i=brace-1;
+            while (i>limit) {
+                auto token=at(--i);
+                if (token=="?" || token==",") return true;
+                if (token=="case" || token=="default" || token==";") return false;
+                if (token=="{") break;
+                if (ts[i].mate<i) i=ts[i].mate;
+            }
+            if (i<=limit) return false;
+            brace=i;
+        }
+        static const Names operands{"=","(","[",",","?","...","!","~","&","|","^","+","-","*","/","%",
+                                    "<",">","await","void","typeof","delete","in","instanceof"};
+        auto before=at(brace-1);
+        if (before=="return" || before=="yield") return ts[brace-1].line==ts[brace].line;
+        return operands.contains(before);
+    }
+
+    // Only inspect direct entries of an object in expression position. A
+    // statement block following a call on the next line is not a method body.
+    void script_object_methods(Index brace) {
+        if (!script_object_position(brace)) return;
+        Index end=ts[brace].mate;
+        for (Index entry=brace+1;entry<end;entry=next(entry)) {
+            if (entry!=brace+1 && at(entry-1)!=",") continue;
+            Index key=entry;
+            if ((at(key)=="async" || at(key)=="get" || at(key)=="set") &&
+                at(key+1)!="(" && at(key+1)!="<") ++key;
+            if (at(key)=="*") ++key;
+            if (key>=end) continue;
+            bool computed=at(key)=="[";
+            if (!computed && !word(key) && !ts[key].literal && !digit(at(key).front())) continue;
+            Index open=next(key);
+            if (lang==Language::ts) open=angles(open,end,true);
+            if (open>=end || at(open)!="(") continue;
+            auto body=body_after(next(open),end);
+            if (body>=end || ts[body].mate>=end) continue;
+            // Computing the key runs in the enclosing scope. Only the
+            // parameter list and body introduce the method's own bindings.
+            nested_ends.emplace(computed ? next(key) : entry,ts[body].mate);
+            entry=body;
+        }
+    }
+
+    // Discover callbacks inside nested invocations without entering a child
+    // body twice. Balanced groups let us split only top-level argument commas.
+    void script_callbacks(Index first,Index end,std::vector<Function>& children,bool callback=false) {
+        static const Names controls{"if","for","switch","while","catch","function","return","throw","typeof"};
+        for (Index i=first;i<end;++i) {
+            auto child=nested_ends.find(i);
+            if (child!=nested_ends.end()) { i=child->second; continue; }
+            auto token=at(i);
+            if (callback && token=="{") script_object_methods(i);
+            // Inline JSX attributes use braces around one expression. A JSX
+            // callback nested in map() still owns its own parameters and calls.
+            if (token=="{" && at(i-1)=="=" && word(i-2) &&
+                (file.path.ends_with(".jsx") || file.path.ends_with(".tsx"))) {
+                script_callback(i+1,ts[i].mate,children);
+            }
+            if (token=="function" || token=="=>") {
+                auto last=other_closure(i,end);
+                if (callback && last>i) nested_ends.emplace(i,last);
+                i=last;
+                continue;
+            }
+            if (token!="(" || ts[i].mate>=end) continue;
+            View before=at(i-1);
+            if (!word(i-1) && before!=")" && before!="]" && before!="?." && before!=">") continue;
+            if ((controls.contains(before) && at(i-2)!="." && at(i-2)!="?.") || at(i-2)=="function") continue;
+            Index stop=ts[i].mate;
+            for (Index arg=i+1;arg<stop;) {
+                Index limit=arg;
+                while (limit<stop && at(limit)!=",") {
+                    Index skip=at(limit)=="<" ? generic_end(limit,stop,false) : limit;
+                    limit=skip>limit ? skip : next(limit);
+                }
+                script_callback(arg,limit,children);
+                arg=limit+1;
+            }
+        }
+    }
+
     // Hoist direct declarations in a function body. A named expression or
     // block-scoped declaration must never escape into this lexical scope.
     std::vector<Function> script_children(const Function& fn) {
@@ -1037,13 +1266,14 @@ class Scanner {
             if (at(open)!="(") continue;
             Index body=body_after(next(open),fn.end);
             if (body>=fn.end || ts[body].mate>=fn.end) continue;
-            auto owner=fn.owner+String(at(fn.name))+".";
+            auto owner=fn.owner+(fn.callback ? "lambda" : String(at(fn.name)))+".";
             if (owner.size()>4096 || lexical.size()>=80) throw Invalid{};
             charge(owner.size()+sizeof(Function));
             children.push_back({name,body+1,ts[body].mate,std::move(owner),{},parameters(open,true)});
             nested_ends.emplace(i,ts[body].mate);
             i=ts[body].mate;
         }
+        script_callbacks(fn.begin,fn.end,children,fn.callback);
         return children;
     }
 
@@ -1053,14 +1283,19 @@ class Scanner {
         auto& t=ts[fn.name];
         charge(fn.owner.size()+file.path.size()+t.text.size()*2+64);
         Id id=Id(facts.nodes.size());
-        String display=fn.owner+String(t.text)+"("+std::to_string(fn.args.minimum)+")";
-        facts.nodes.push_back({file.path,t.line,t.column,String(t.text),
-                               fn.method ? "method" : "function",display,provider});
+        String name=fn.callback ? "lambda" : String(t.text);
+        String display=fn.owner+name+"("+std::to_string(fn.args.minimum)+")";
+        String kind=fn.method ? "method" : "function";
+        if (fn.callback) kind="lambda";
+        facts.nodes.push_back({file.path,t.line,t.column,name,kind,display,provider});
         // A named function expression binds its name inside the body only.
         // Suppress fallback to an outer function of the same name.
-        if (property) fn.args.shadows.insert(t.text);
-        else if (nested) advertise(lexical.back().prefix+String(t.text),id,fn.args);
-        else declare(fn,id,t.text);
+        // A callback is a caller only. Passing it never proves invocation.
+        if (!fn.callback) {
+            if (property) fn.args.shadows.insert(t.text);
+            else if (nested) advertise(lexical.back().prefix+String(t.text),id,fn.args);
+            else declare(fn,id,t.text);
+        }
         if (board!=embedded::Board::none)
             bodies.push_back({id,fn.begin,fn.end,fn.owner.empty() && !fn.args.maximum});
         if (lang==Language::cpp && !c_source() && !embedded::sketch(file.path) && !anonymous_depth &&
@@ -1071,19 +1306,44 @@ class Scanner {
         }
         if (c_source() && !internal_names.contains(t.text) && !internal(fn.name)) advertise("c:extern:"+String(t.text),id,fn.args);
         auto analyze=[&]{ local_names(fn); calls(fn,id); };
-        if (script() && at(fn.begin-1)=="{") {
+        if (script()) {
             auto children=script_children(fn);
             if (!children.empty()) {
-                NamespaceScope inner{scope_key+"#local:"+std::to_string(id)+":",{},&fn.args.shadows};
-                for (auto& child:children) inner.functions.insert(at(child.name));
+                NamespaceScope inner{scope_key+"#local:"+std::to_string(id)+":",{},&fn.args};
+                for (auto& child:children)
+                    if (!child.callback) inner.functions.insert(at(child.name));
                 lexical.push_back(std::move(inner));
                 // A nested body also depends on the enclosing declarations.
                 // Keep it out of the independent method cache.
                 analyze();
-                for (auto& child:children) emit(child,false,true);
+                for (auto& child:children) {
+                    // Arrow functions inherit lexical this. A traditional
+                    // function expression has a new, unknown receiver.
+                    if (fn.method && child.callback && at(child.name)=="=>") {
+                        child.method=true;
+                        child.is_static=fn.is_static;
+                        child.owner=fn.owner;
+                    }
+                    Id index=Id(facts.nodes.size());
+                    emit(child,false,true);
+                    if (!config || !child.callback || index>=facts.nodes.size()) continue;
+                    callback_owners.emplace_back(id,index);
+                    if (arrows && at(child.name)=="=>") {
+                        ScriptArrows::Body body{index,child.begin,child.end,std::move(child.args.shadows)};
+                        arrows->by_arrow.emplace(child.name,std::move(body));
+                    }
+                }
                 lexical.pop_back();
                 return;
             }
+        }
+        // Call-free lambdas remain optional structure nodes. Avoid caching
+        // callback references independently of enclosing lexical bindings.
+        if (fn.callback) {
+            size_t before=references.data.size();
+            analyze();
+            if (references.data.size()==before) facts.nodes.pop_back();
+            return;
         }
         if (!nested && methods && fn.begin && fn.end<ts.size() && at(fn.begin-1)=="{" && at(fn.end)=="}") {
             auto range=MethodRange::span(ts[fn.begin-1],ts[fn.end]);
@@ -1558,6 +1818,11 @@ class Scanner {
                 }
             }
             if (script() && at(i)=="{" && at(i-1)=="=") script_properties(i,owner);
+            if (script() && at(i)=="(") {
+                std::vector<Function> callbacks;
+                script_callbacks(i,next(i),callbacks);
+                for (auto& callback:callbacks) emit(callback);
+            }
             Index after=i;
             if (word(i)) {
                 if (script() && !member && (at(i)=="const" || at(i)=="let" || at(i)=="var"))
@@ -1569,9 +1834,10 @@ class Scanner {
     }
 public:
     // Replace identifiers by their spelling while retaining the original sites.
-    explicit Scanner(const File& input,const Project* project=nullptr,const std::vector<Alias>& aliases={},Methods* cache=nullptr):
+    explicit Scanner(const File& input,const Project* project=nullptr,const std::vector<Alias>& aliases={},Methods* cache=nullptr,
+                     ScriptArrows* ranges=nullptr):
         file(input),lang(language(input.path)),provider(extra_provider(input.path)),
-        ts(tokenize(input.text,lang,cache)),config(project),methods(cache) {
+        ts(tokenize(input.text,lang,cache)),config(project),methods(cache),arrows(lang==Language::ts ? ranges : nullptr) {
         if (aliases.empty()) return;
         size_t i=0;
         for (Index j=0;j<ts.size();++j) {
@@ -1583,6 +1849,18 @@ public:
             if (!alias.name.empty()) token.text=alias.name;
             if (alias.macro!=MacroForm::unknown) local_macros.emplace_back(j,alias.macro);
         }
+    }
+
+    // Standalone semantic graphs still need to reach the enclosing function
+    // from a callback. The optional outline supplies more precise parents.
+    void link_callbacks(Facts& output) const {
+        if (callback_owners.empty()) return;
+        embedded::Evidence links(file,output);
+        for (auto [parent,id]:callback_owners) {
+            const auto& node=output.nodes[id];
+            links.link(parent,id,{node.line,node.column},node.name,"contains");
+        }
+        links.finish();
     }
 
     // Sort dependency keys to make updates independent of hash iteration order.
@@ -1900,7 +2178,7 @@ public:
                 continue;
             }
             if (module!=unlimited && key.starts_with("lean:")) {
-                lean.add(module,base+id,key,file.nodes[id].name);
+                lean.add(module,base+id,key,file.nodes[id].name,lo);
                 continue;
             }
             if (hierarchy.add(path,key,base+id,lo,hi)) continue;
@@ -1977,7 +2255,7 @@ public:
                 continue;
             }
             if (key.starts_with("lean:")) {
-                lookup.bind(path,key,caller,std::move(site),graph);
+                lookup.bind(path,key,caller,std::move(site),arity,graph);
                 continue;
             }
             if (key.starts_with("doc:")) {
@@ -2061,6 +2339,21 @@ std::string extra_provider(std::string_view path) {
     case Language::go:return "native-go";
     case Language::cpp:return "native-cpp";
     default:return {};
+    }
+}
+
+// In semantic mode retain lexical containment even without the full outline.
+// Both modes use identical call facts and never infer handler registration.
+Facts scan_script(const File& file,const Project& project,Methods* methods,bool outline,ScriptArrows& arrows) {
+    try {
+        extra::Scanner scanner(file,&project,{},methods,&arrows);
+        auto facts=scanner.run();
+        if (!outline) scanner.link_callbacks(facts);
+        return facts;
+    } catch (const extra::Invalid&) {
+        Facts failed;
+        failed.errors=1;
+        return failed;
     }
 }
 

@@ -11,7 +11,7 @@ extern "C" {
 #define CT_VERSION "0.1.0"
 #define CT_ABI_VERSION 1u
 /* Revision of persisted analysis rules. It can advance within ABI 1. */
-#define CT_INDEX_SIGNATURE "CTI019"
+#define CT_INDEX_SIGNATURE "CTI021"
 #define CT_UNRESOLVED UINT32_MAX
 #define CT_STABLE_SIZE 33u
 
@@ -175,6 +175,31 @@ int32_t ct_get_node(const ct_snapshot *snapshot, uint32_t id, ct_node *out);
    preserve the original source and target, including parallel edges. */
 int32_t ct_get_site(const ct_snapshot *snapshot, uint32_t id, uint32_t direction,
                     uint32_t index, ct_site *out);
+
+enum { CT_PATH_FORWARD = 0, CT_PATH_REVERSE = 1, CT_PATH_BOTH = 2 };
+enum {
+    CT_PATH_FOUND = 0, CT_PATH_NONE = 1,
+    CT_PATH_DEPTH_EXHAUSTED = 2, CT_PATH_BUDGET_EXHAUSTED = 3
+};
+typedef struct {
+    uint32_t status;
+    size_t length, examined;
+} ct_path_result;
+
+/*
+   Find one shortest path from start to goal in a single snapshot. Pass a
+   CT_PATH direction, depth 0..10000 edges and budget 1..10000 resolved edge
+   examinations. CT_PATH_BOTH considers outgoing sites first at each node.
+   On CT_OK or CT_MORE, result holds the search status, full route length
+   (zero for misses and identity) and number of examined edges. Copy up to
+   capacity sites into path, in traversal order with original source/target.
+   Pass NULL path only at zero capacity. CT_MORE indicates a short buffer.
+   Views in path refer to the snapshot. Bad arguments return CT_INVALID.
+*/
+int32_t ct_shortest_path(const ct_snapshot *snapshot, uint32_t start, uint32_t goal,
+                         uint32_t direction, size_t depth, size_t budget,
+                         ct_site *path, size_t capacity, ct_path_result *result);
+
 /* Write 32 lowercase hex digits followed by NUL to caller-owned storage. */
 int32_t ct_stable_id(const ct_snapshot *snapshot, uint32_t id, char out[CT_STABLE_SIZE]);
 

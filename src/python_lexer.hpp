@@ -5,7 +5,7 @@
 
 namespace ct::py {
 using Text = std::string_view;
-struct InvalidSource {};
+struct InvalidSource { Id line=0, column=0; };
 
 // Token text borrows the immutable File. Depth counts the groups containing a token.
 struct Token {
@@ -59,7 +59,7 @@ class Lexer {
     // Tokenize only replacement expressions. Synthetic boundaries isolate separate
     // fields and keep expression punctuation inside the current string group.
     void field(std::vector<Token>& tokens) {
-        if (groups.size() >= 200) throw InvalidSource{};
+        if (groups.size() >= 200) throw InvalidSource{line,column};
         size_t outer = groups.size();
         groups.push_back('}');
         tokens.push_back({"#field", line, column, static_cast<Id>(outer), false});
@@ -81,11 +81,11 @@ class Lexer {
                 token(tokens);
             }
         }
-        throw InvalidSource{};
+        throw InvalidSource{line,column};
     }
 
-    // Skip ordinary string text, retaining calls in embedded expressions. A doubled
-    // opening brace is literal text, even when it encloses something call-shaped.
+    // Consume a quoted literal and append replacement fields to tokens when
+    // interpolate is set. Unterminated strings and invalid fields raise InvalidSource.
     void literal(std::vector<Token>& tokens, bool interpolate) {
         char quote = peek();
         bool triple = peek(1) == quote && peek(2) == quote;
@@ -102,25 +102,29 @@ class Lexer {
                 if (triple) { step(); step(); }
                 return;
             }
-            if (!triple && (peek() == '\n' || peek() == '\r')) throw InvalidSource{};
+            if (!triple && (peek() == '\n' || peek() == '\r')) throw InvalidSource{line,column};
             if (peek() == '\\') {
                 step();
-                if (pos == source.size()) throw InvalidSource{};
+                if (pos == source.size()) throw InvalidSource{line,column};
+                // Backslashes can escape quotes, but an opening brace still
+                // starts a field or a doubled literal brace in any f-string.
+                if (interpolate && peek() == '{') continue;
             }
             step();
         }
-        throw InvalidSource{};
+        throw InvalidSource{line,column};
     }
 
     // Combine comparisons and assignments so a comparison cannot shadow a binding.
     void punctuation() {
         char c = peek();
+        const InvalidSource position{line,column};
         step();
         if (c == '(' || c == '[' || c == '{') {
-            if (groups.size() >= 200) throw InvalidSource{};
+            if (groups.size() >= 200) throw position;
             groups.push_back(c == '(' ? ')' : c == '[' ? ']' : '}');
         } else if (c == ')' || c == ']' || c == '}') {
-            if (groups.empty() || groups.back() != c) throw InvalidSource{};
+            if (groups.empty() || groups.back() != c) throw position;
             groups.pop_back();
         } else if (peek() == '=' && Text("=!<>:+-*/%@|&^").find(c) != Text::npos) {
             step();
@@ -129,7 +133,7 @@ class Lexer {
 
     // Read one non-whitespace token with the same coordinates in code and fields.
     void token(std::vector<Token>& tokens) {
-        if (tokens.size() >= 262144) throw InvalidSource{};
+        if (tokens.size() >= 262144) throw InvalidSource{line,column};
         auto start = pos;
         char c = peek();
         Token t{{}, line, column, static_cast<Id>(groups.size()), initial(c)};
@@ -173,7 +177,7 @@ public:
                 token(tokens);
             }
         }
-        if (!groups.empty()) throw InvalidSource{};
+        if (!groups.empty()) throw InvalidSource{line,column};
         return !tokens.empty();
     }
 };

@@ -44,6 +44,7 @@ void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,co
     Scope scope(spool.context);
     auto objects=options.semantic?object_resolver():nullptr;
     auto modules=options.semantic?module_resolver(spool.context):nullptr;
+    auto meta=metadata(files,options,spool);
     auto previous=std::move(spool.graph);
     // The final group releases the old mapping before publication completes.
     bool segmented=options.segmented || (previous && previous->segmented());
@@ -146,7 +147,6 @@ void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,co
         }
         return true;
     };
-    auto meta=[&](Counts c){ return metadata(files,options,c); };
     stats.graph=publish_stream(folder,total,declarations,next,meta,options.previous,options.index,segmented);
 }
 

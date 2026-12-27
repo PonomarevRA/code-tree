@@ -1,7 +1,7 @@
 #include "archive_session.hpp"
 #include "pipeline/stages.hpp"
 #include "profile_store.hpp"
-#include <unistd.h>
+#include "archive/io.hpp"
 
 namespace ct::pipeline {
 using namespace storage;
@@ -32,7 +32,7 @@ void publish_delta(Files& files,Spool& spool,const Options& options,Activity& st
     if (spool.sameFacts && spool.graph && spool.graph->can_replace_metadata()) {
         auto& graph=*spool.graph;
         Counts counts{graph.size(),graph.edges(),graph.sites()-graph.edges()};
-        auto json=spool.partial()?page_metadata(files,spool,options.semantic):metadata(files,options,counts);
+        auto json=spool.partial()?page_metadata(files,spool,options.semantic):metadata(files,options,spool)(counts);
         if (json.size()==graph.metadata().size()) {
             for (auto& [path,unit]:files) {
                 if (unit.dirty) unit.base=unit.old;
@@ -53,7 +53,7 @@ void publish_delta(Files& files,Spool& spool,const Options& options,Activity& st
         Counts counts{graph.size(),graph.edges(),graph.sites()-graph.edges()};
         PatchStats pages;
         if (changed_calls(selected,files,graph,edits,positions) &&
-            graph.patch_calls(ready,options.previous,metadata(files,options,counts),edits,pages,positions)) {
+            graph.patch_calls(ready,options.previous,metadata(files,options,spool)(counts),edits,pages,positions)) {
             for (auto& [path,unit]:files) {
                 unit.base=unit.old;
                 release_keys(unit,spool);
@@ -101,22 +101,6 @@ void commit(Files& files,Spool& spool,const Options& options,Activity& stats,con
         if (options.probabilistic) stats.profile=profile::save(ready,options.previous,spool);
     };
     if (ArchiveSession::writing(folder)) return encode(folder);
-    auto parent=folder.parent_path();
-    if (!parent.empty()) fs::create_directories(parent);
-    std::string pattern=(parent/".ct-stage-XXXXXX").string();
-    if (!mkdtemp(pattern.data())) throw std::runtime_error("cannot create staging directory");
-    fs::path stage=pattern;
-    auto ready=stage/"snapshot";
-    try {
-        encode(ready);
-        if (fs::exists(folder)) throw std::runtime_error("output exists");
-        fs::rename(ready,folder);
-    } catch (...) {
-        std::error_code ignored;
-        fs::remove_all(stage,ignored);
-        throw;
-    }
-    std::error_code ignored;
-    fs::remove(stage,ignored);
+    archive::publish_directory(folder,encode);
 }
 }

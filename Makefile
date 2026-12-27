@@ -19,7 +19,7 @@ OBJECTS = $(addprefix $(OUT)/,build.o languages/registry.o languages/extension.o
     apple.o context.o modules.o projects.o preprocess.o objects.o \
     blocks.o fact_store.o ingest.o native_tokens.o pipeline/input.o pipeline/resolve.o pipeline/metadata.o \
     pipeline/publish.o modern.o scripts.o markup.o business.o extra.o \
-    java.o erlang.o shell.o codec.o query.o impact.o impact_changes.o snapshot.o \
+    java.o erlang.o shell.o codec.o query.o graph/redundancy.o graph/motifs.o graph/motifs_chains.o graph/proof_slice.o impact.o impact_changes.o snapshot.o \
     trace/csharp.o trace/source.o trace/query.o trace/report.o \
     csharp.o python.o)
 
@@ -49,6 +49,25 @@ $(OUT)/cache-pages-test: qa/cache_pages.cpp $(OUT)/libcodetree.a
 
 $(OUT)/graph-ranges-test: qa/graph_ranges.cpp $(OUT)/libcodetree.a
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -Isrc $(LDFLAGS) $^ -o $@
+
+$(OUT)/redundancy-fixture: qa/redundancy_fixture.cpp $(OUT)/libcodetree.a
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) $(LDFLAGS) $^ -o $@
+
+$(OUT)/motifs-fixture: qa/motifs_fixture.cpp $(OUT)/libcodetree.a
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) $(LDFLAGS) $^ -o $@
+
+.PHONY: test-motifs test-proof-slice
+test-motifs: all $(OUT)/redundancy-fixture $(OUT)/motifs-fixture
+	python3 -B qa/motifs.py $(OUT)/code-tree
+	python3 -B qa/motifs_oracle.py $(OUT)/code-tree
+
+test-proof-slice: all $(OUT)/redundancy-fixture
+	python3 -B qa/proof_slice.py $(OUT)/code-tree
+	python3 -B qa/graph_reports.py $(OUT)/code-tree
+
+.PHONY: test-redundancy
+test-redundancy: all $(OUT)/redundancy-fixture
+	python3 -B qa/redundancy.py $(OUT)/code-tree $(OUT)/redundancy-fixture
 
 $(OUT)/archive-lock-test: qa/archive_lock.cpp $(OUT)/libcodetree.a
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -Isrc $(LDFLAGS) $^ -o $@
@@ -82,13 +101,17 @@ $(OUT)/scratch-test: qa/scratch.cpp src/storage/scratch.hpp
 	mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) $(LDFLAGS) $< -o $@
 
+$(OUT)/publish-directory-test: qa/publish_directory.cpp src/archive/io.hpp | $(OUT)/code-tree
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) $(LDFLAGS) $< -o $@
+
 .PHONY: test-io
-test-io: all $(OUT)/scratch-test
+test-io: all $(OUT)/scratch-test $(OUT)/publish-directory-test
+	$(OUT)/publish-directory-test
 	$(OUT)/scratch-test
 	python3 -B qa/snapshot_io.py $(OUT)/code-tree
 	python3 -B qa/archive_io.py $(OUT)/code-tree
 
-test: all test-io test-languages $(OUT)/graph-ranges-test $(OUT)/archive-lock-test $(OUT)/cache-pages-test $(OUT)/archive-pages-test $(OUT)/token-ranges-test $(OUT)/symbols-test $(OUT)/edge-test $(OUT)/codec-test $(OUT)/stream-test $(OUT)/projects-test $(OUT)/flow-local-test
+test: all test-io test-languages test-redundancy test-motifs test-proof-slice $(OUT)/graph-ranges-test $(OUT)/archive-lock-test $(OUT)/cache-pages-test $(OUT)/archive-pages-test $(OUT)/token-ranges-test $(OUT)/symbols-test $(OUT)/edge-test $(OUT)/codec-test $(OUT)/stream-test $(OUT)/projects-test $(OUT)/flow-local-test
 	$(OUT)/flow-local-test
 	python3 -B qa/trace.py $(OUT)/code-tree
 	python3 -B qa/trace_linq.py $(OUT)/code-tree
@@ -186,6 +209,7 @@ test: all test-io test-languages $(OUT)/graph-ranges-test $(OUT)/archive-lock-te
 	python3 -B qa/lean_parents.py $(OUT)/code-tree
 	python3 -B qa/lean_extensional.py $(OUT)/code-tree
 	python3 -B qa/lean_receivers.py $(OUT)/code-tree
+	python3 -B qa/lean_locals.py $(OUT)/code-tree
 	python3 -B qa/science_tex.py $(OUT)/code-tree
 	python3 -B qa/regex_patterns.py $(OUT)/code-tree
 	python3 -B qa/regex_reference.py $(OUT)/code-tree
@@ -197,6 +221,7 @@ test: all test-io test-languages $(OUT)/graph-ranges-test $(OUT)/archive-lock-te
 	python3 -B qa/erlang.py $(OUT)/code-tree
 	python3 -B qa/java.py $(OUT)/code-tree
 	python3 -B qa/ts.py $(OUT)/code-tree
+	python3 -B qa/script_callbacks.py $(OUT)/code-tree
 	python3 -B qa/mono.py $(OUT)/code-tree
 	python3 -B qa/language_matrix.py $(OUT)/code-tree > $(OUT)/matrix.json
 	python3 -B qa/blocks.py $(OUT)/code-tree 1536 > $(OUT)/pages.json

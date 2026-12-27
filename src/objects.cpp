@@ -315,11 +315,12 @@ public:
 namespace ct {
 // Roll back the optional layer atomically if a malformed or over-budget file
 // prevents safe extraction. Ordinary language declarations remain available.
-void scan_objects(const File& file,Facts& facts,const Project& config,Methods* methods) {
+void scan_objects(const File& file,Facts& facts,const Project& config,Methods* methods,
+                  const ScriptArrows& arrows) {
     auto provider=extra_provider(file.path);
     if (facts.errors || (provider!="native-java" && provider!="native-typescript")) return;
     auto before=facts.nodes.size();
-    try { objects::Scanner(file,facts,config,methods).run(); }
+    try { objects::Scanner(file,facts,config,methods,arrows).run(); }
     catch (const extra::Invalid&) {
         facts.nodes.resize(before);
         facts.objects.clear();

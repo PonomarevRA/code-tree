@@ -548,7 +548,7 @@ class Collector {
             simple(outer, ts, block.direct);
             return false;
         }
-        if (colon == ts.size()) throw InvalidSource{};
+        if (colon == ts.size()) throw InvalidSource{ts.front().line,ts.front().column};
         auto head = ts.first(colon);
         Scope* body = &outer;
         if (declares) {
@@ -590,14 +590,21 @@ public:
         Id indent;
         bool expectsBody = false;
         while (lexer.next(line, indent)) {
+            if (line.empty()) continue;
+            const InvalidSource start{line.front().line,line.front().column};
             if (expectsBody) {
-                if (indent <= stack.back().indent || stack.size() >= 100) throw InvalidSource{};
+                if (indent <= stack.back().indent || stack.size() >= 100) throw start;
                 next.indent = indent;
                 stack.push_back(next);
             }
             while (indent < stack.back().indent) stack.pop_back();
-            if (indent != stack.back().indent) throw InvalidSource{};
-            expectsBody = statement(stack.back(), line, next);
+            if (indent != stack.back().indent) throw start;
+            try {
+                expectsBody = statement(stack.back(), line, next);
+            } catch (InvalidSource& error) {
+                if (!error.line) error=start;
+                throw;
+            }
         }
         if (expectsBody || decorator != Decorator::none) throw InvalidSource{};
         return root;
@@ -634,8 +641,16 @@ static Facts scan(const File& file,bool moduleCalls) {
         facts.nodes=std::move(local.nodes);
         facts.declarations=std::move(names.data);
         facts.references=std::move(refs.data);
-    } catch (InvalidSource&) {
+    } catch (const InvalidSource& error) {
         facts.errors=1;
+        // Rejected modules have no exports. Their opaque provider summary can
+        // carry a position without storing tokens or reading the file on update.
+        if (error.line) {
+            Writer location;
+            location.number(error.line);
+            location.number(error.column);
+            facts.declarations="PYE1"+location.data;
+        }
     }
     return facts;
 }

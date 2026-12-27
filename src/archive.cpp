@@ -5,11 +5,12 @@
 #include "archive_session.hpp"
 #include "profile_store.hpp"
 #include <memory>
+#include <set>
 #include <unordered_map>
 
 namespace ct::archive {
 namespace {
-using Files=std::array<bool,names.size()>;
+using Files=std::set<std::string,std::less<>>;
 using Inputs=std::array<const ArchiveSource*,names.size()>;
 
 // The manifest starts with graph.ctg. Its first chunk holds the entire
@@ -50,16 +51,50 @@ Files inspect(const fs::path& folder) {
         auto it=std::find(names.begin(),names.end(),name);
         if (it==names.end() || !fs::is_regular_file(entry.symlink_status()))
             throw std::runtime_error("unexpected snapshot entry");
-        found[it-names.begin()]=true;
+        found.insert(std::move(name));
     }
-    if (!found[0]) throw std::runtime_error("missing graph.ctg");
-    Snapshot graph(folder);
-    graph.verify();
-    bool profileExpected=graph.metadata().find(R"("probabilistic":true)")!=Text::npos;
-    if (profileExpected!=found.back()) throw std::runtime_error("archive profile mismatch");
-    if (profileExpected) profile::verify(folder,graph);
+    if (!found.contains("graph.ctg")) throw std::runtime_error("missing graph.ctg");
     return found;
 }
+
+// Check the graph and optional profile for both directory publication paths.
+// Keep the verified profile alive when the caller will copy it into an archive.
+std::unique_ptr<ct::Mapping> verify_graph(const fs::path& folder,const Snapshot& graph,bool hasProfile) {
+    graph.verify();
+    bool expected=graph.metadata().find(R"("probabilistic":true)")!=Text::npos;
+    if (expected!=hasProfile) throw std::runtime_error("archive profile mismatch");
+    return hasProfile ? profile::verify(folder,graph) : nullptr;
+}
+
+// Keep the exact validated mappings alive through publication, even when a
+// replacement writer waits for the archive lock and input paths are renamed.
+class PackInput {
+    storage::Spool pinned;
+public:
+    Files present;
+    std::map<Text,Text> verified;
+
+    // Validate the index declared by facts.cti in folder before opening the
+    // destination. A standalone graph does not require an update index.
+    explicit PackInput(const fs::path& folder):present(inspect(folder)) {
+        if (present.contains("facts.cti")) {
+            Options options;
+            options.previous=folder;
+            storage::load_cache(options,pinned,storage::CacheUse::pack);
+            verified["facts.cti"]=pinned.cache->view();
+            if (pinned.symbols) verified["symbols.cts"]=pinned.symbols->encoded();
+            if (pinned.bindings) verified["bindings.ctb"]=pinned.bindings->view();
+            if (pinned.docs) verified["docs.ndjson"]=pinned.docs->view();
+        } else {
+            if (present.contains("symbols.cts") || present.contains("bindings.ctb"))
+                throw std::runtime_error("missing facts.cti for incremental index");
+            pinned.graph=std::make_unique<Snapshot>(folder);
+        }
+        pinned.profileMap=verify_graph(folder,*pinned.graph,present.contains("profile.ctp"));
+        if (pinned.profileMap) verified["profile.ctp"]=pinned.profileMap->view();
+        verified["graph.ctg"]=pinned.graph->encoded();
+    }
+};
 
 // Keep only references in RAM. New chunks are immediately readable through
 // the same descriptor, so repeats within this revision share storage too.
@@ -274,10 +309,18 @@ public:
         publication.acquire(path);
     }
 
-    // Read ordinary immutable snapshot files through the same rolling window.
-    ArchiveStats publish(const fs::path& folder,const Files& files) {
+    // Pack verified mappings in canonical order. Only independent attachments
+    // outside the declared index are streamed from folder by name.
+    ArchiveStats publish(const fs::path& folder,const PackInput& files) {
         for (Id i=0;i<names.size();++i) {
-            if (!files[i]) continue;
+            if (auto it=files.verified.find(names[i]);it!=files.verified.end()) {
+                Text bytes=it->second;
+                append(i,bytes.size(),[bytes](uint64_t offset,char* dst,size_t n) {
+                    std::memcpy(dst,bytes.data()+offset,n);
+                },{});
+                continue;
+            }
+            if (!files.present.contains(names[i])) continue;
             Handle input(folder/names[i],O_RDONLY);
             append(i,input.size(),[&](uint64_t offset,char* dst,size_t n){ input.read(offset,dst,n); },{});
         }
@@ -399,13 +442,13 @@ ArchiveStats read_snapshot(const fs::path& path,const fs::path& folder) {
 namespace ct {
 ArchiveStats archive_pack(const fs::path& folder,const fs::path& path,uint64_t expected) {
     if (!expected && !fs::exists(fs::symlink_status(path))) return archive_create(folder,path);
-    auto files=archive::inspect(folder);
+    archive::PackInput files(folder);
     archive::Handle file(path,O_RDWR);
     return archive::Appender(file,false,expected,path).publish(folder,files);
 }
 
 ArchiveStats archive_create(const fs::path& folder,const fs::path& path) {
-    auto files=archive::inspect(folder);
+    archive::PackInput files(folder);
     // Keep the snapshot immutable even if the requested destination includes
     // a missing subdirectory or an alias for the source directory.
     auto relative=fs::weakly_canonical(fs::absolute(path)).lexically_relative(fs::canonical(folder));
@@ -441,7 +484,8 @@ ArchiveStats archive_unpack(const fs::path& path,const fs::path& folder) {
     auto ready=stage.ready();
     fs::create_directory(ready);
     auto stats=archive::read_snapshot(path,ready);
-    archive::inspect(ready);
+    auto files=archive::inspect(ready);
+    archive::verify_graph(ready,Snapshot(ready),files.contains("profile.ctp"));
     stage.publish(folder);
     return stats;
 }

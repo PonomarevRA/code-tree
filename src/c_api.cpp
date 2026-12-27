@@ -1,6 +1,7 @@
 #include "languages/registry.hpp"
 #include "../include/code_tree.h"
 #include "symbol_index.hpp"
+#include "query.hpp"
 #include "fragments/request.hpp"
 #include "source_encoding.hpp"
 #include "trace.hpp"
@@ -98,6 +99,24 @@ std::vector<ct::Id> exact(const ct_snapshot& snapshot,ct::Text name,size_t limit
 ct::Vertex node(const ct_snapshot* snapshot,uint32_t id) {
     require(snapshot && id<snapshot->graph.size(),"invalid node");
     return snapshot->graph.node(id);
+}
+
+// Both direct lookups and shortest paths borrow the same snapshot strings.
+ct_site site_view(const ct::Snapshot& graph,ct::Id slot) {
+    auto site=graph.call(slot);
+    return {site.source,site.target,site.line,site.column,view(graph.text(site.name)),
+            view(graph.text(site.reason))};
+}
+
+// Keep the ABI values independent of the C++ enum layout.
+uint32_t path_status(ct::PathStatus status) {
+    switch (status) {
+        case ct::PathStatus::found: return CT_PATH_FOUND;
+        case ct::PathStatus::no_path: return CT_PATH_NONE;
+        case ct::PathStatus::depth_exhausted: return CT_PATH_DEPTH_EXHAUSTED;
+        case ct::PathStatus::budget_exhausted: return CT_PATH_BUDGET_EXHAUSTED;
+    }
+    throw std::runtime_error("invalid path status");
 }
 }
 
@@ -282,10 +301,34 @@ int32_t ct_get_site(const ct_snapshot* snapshot,uint32_t id,uint32_t direction,
             slot=size_t(n.first)+index;
         }
         if (slot>=graph.sites()) throw std::runtime_error("invalid site reference");
-        auto site=graph.call(ct::Id(slot));
-        *out={site.source,site.target,site.line,site.column,view(graph.text(site.name)),
-              view(graph.text(site.reason))};
+        *out=site_view(graph,ct::Id(slot));
         return CT_OK;
+    });
+}
+
+// Report search limits separately from the caller's output capacity.
+// A zero-sized buffer can measure the exact number of sites to allocate.
+int32_t ct_shortest_path(const ct_snapshot* snapshot,uint32_t start,uint32_t goal,
+                         uint32_t direction,size_t depth,size_t budget,
+                         ct_site* path,size_t capacity,ct_path_result* result) {
+    return guarded([&] {
+        require(snapshot && result && (path || !capacity),"missing path argument");
+        require(depth<=10000 && budget && budget<=10000,"invalid path depth or budget");
+        ct::PathRequest request;
+        request.depth=depth;
+        request.budget=budget;
+        switch (direction) {
+            case CT_PATH_FORWARD: request.direction=ct::PathDirection::forward; break;
+            case CT_PATH_REVERSE: request.direction=ct::PathDirection::reverse; break;
+            case CT_PATH_BOTH: request.direction=ct::PathDirection::both; break;
+            default: throw std::invalid_argument("invalid path direction");
+        }
+        const auto& graph=snapshot->graph;
+        auto found=ct::shortest_path(graph,start,goal,request);
+        *result={path_status(found.status),found.slots.size(),found.examined};
+        size_t count=std::min(capacity,found.slots.size());
+        for (size_t i=0;i<count;++i) path[i]=site_view(graph,found.slots[i]);
+        return count<found.slots.size() ? CT_MORE : CT_OK;
     });
 }
 

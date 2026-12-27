@@ -319,7 +319,8 @@ class Outline {
         size_t body=i+1;
         if (s=="=>") {
             if (lang!="native-typescript" && lang!="native-javascript" && lang!="native-csharp") return;
-            if (!identifier(prev) && prev!=")") return;
+            // A TS return annotation can end in '>' or ']' before the arrow.
+            if (!identifier(prev) && prev!=")" && tree.callback(t[i].point())==module) return;
             if (prev==")") {
                 size_t open=t[i-1].mate;
                 auto head=at(open-1);

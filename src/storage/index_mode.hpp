@@ -35,8 +35,9 @@ inline void write(Writer& header,const Options& options,const Spool& spool) {
     if (options.languages) header.text(options.languages->manifest());
 }
 
-// Validate the entire feature combination before opening matching sidecars
-// or accepting source changes. Unknown signatures require a clean rebuild.
+// Read feature flags from input into options and retain the registry in spool.
+// Inspection needs no plugins. Updates must match the registered languages.
+// Reject unknown signatures and incompatible modes before opening sidecars.
 inline void read(Reader& input,Options& options,Spool& spool,CacheUse use) {
     auto field=input.text();
     if (field.size()!=index_signature.size()+2 || !field.starts_with(index_signature))
@@ -49,12 +50,13 @@ inline void read(Reader& input,Options& options,Spool& spool,CacheUse use) {
         ((flags&(docs|segmented)) && !(flags&incremental)) ||
         (flags&segmented)!=(spool.graph->segmented()?segmented:0u))
         throw std::runtime_error("invalid index features");
-    bool extended=modes&128;
-    Text manifest=extended?input.text():Text{};
-    if (use==CacheUse::update && (extended!=bool(options.languages) ||
-        (extended && manifest!=options.languages->manifest())))
+    auto& manifest=spool.languageManifest;
+    if (modes&128) manifest=input.text();
+    else manifest.reset();
+    if (use==CacheUse::update && (manifest.has_value()!=bool(options.languages) ||
+        (manifest && *manifest!=options.languages->manifest())))
         throw std::invalid_argument("language registry changed, supply matching plugins or rebuild");
-    if (bool(flags&syntax)!=bool(options.syntax))
+    if (use!=CacheUse::pack && bool(flags&syntax)!=bool(options.syntax))
         throw std::invalid_argument("syntax index requires matching local mode");
     options.semantic=flags&semantic;
     options.infer=flags&inferred;

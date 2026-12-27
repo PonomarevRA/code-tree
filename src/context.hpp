@@ -41,6 +41,8 @@ public:
 struct Syntax;
 void add_module(const File& file,Facts& facts,bool project);
 Facts semantic_scan(File& file,const Project& config,const std::vector<std::string>& defines,Syntax* syntax,uint64_t settings,uint32_t structure=0,bool inferredV=false);
+struct ScriptArrows;
+Facts scan_script(const File& file,const Project& project,Methods* methods,bool outline,ScriptArrows& arrows);
 Facts scan_contextual(const File& file,const Project& project,const std::vector<Alias>& aliases,Methods* methods=nullptr,
                       const std::vector<Include>& includes={},const std::vector<MacroSignature>& macros={});
 std::unique_ptr<Resolver> module_resolver(const Context& context);

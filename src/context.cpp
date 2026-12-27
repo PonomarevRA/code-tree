@@ -226,6 +226,7 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
         return facts;
     }
     auto origin=generated::origin(file,language);
+    ScriptArrows arrows;
     Methods* methods=nullptr;
     if (syntax && (language=="native-java" || language=="native-csharp" ||
                    language=="native-typescript" || language=="native-javascript"))
@@ -273,15 +274,15 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
             facts.errors=1;
         }
     } else if (language=="native-typescript" || language=="native-javascript")
-        facts=scan_contextual(file,config,{},methods);
+        facts=scan_script(file,config,methods,structure&CT_BLOCK_LAMBDAS,arrows);
     else if (language=="native-java") facts=scan_java(file,methods,true);
     else facts=scan_extra(file);
     if (!facts.errors && (language=="native-typescript" || language=="native-java"))
-        scan_objects(file,facts,config,methods);
+        scan_objects(file,facts,config,methods,arrows);
     if (!facts.errors && language=="native-java") module_facts(file,facts);
     if (!facts.errors && language=="native-python") {
         embedded::devices(file,facts);
-        testing::pytest(file,facts);
+        testing::python(file,facts);
     }
     if (!facts.errors && (language=="native-kicad" ||
         (!facts.hardware.empty() && (language=="native-c" || language=="native-cpp"))))

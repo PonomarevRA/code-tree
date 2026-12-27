@@ -274,8 +274,8 @@ class Scanner {
         return body(p,mode,depth);
     }
 
-    // Scan through the closing delimiter even after abandoning a dynamic
-    // template so its inner quotes never become independent query candidates.
+    // Consume a literal at quote offset p using the host quoting mode. Return
+    // false for non-literals. Only publish static values at the outer depth.
     bool body(size_t p,Quoting mode,unsigned depth) {
         auto [raw,verbatim,dynamic,bytes]=mode;
         char quote=at(p);
@@ -313,6 +313,8 @@ class Scanner {
                 expression(depth+1);
             } else if (c=='\\' && !verbatim && !(cs && width>=3)) {
                 if (keep) keep=escape(raw);
+                // Python f-strings still recognize fields and doubled braces after a backslash.
+                else if (py && dynamic && at(i+1)=='{') ++i;
                 else i+=std::min<size_t>(2,text.size()-i);
             } else if ((c=='\n' || c=='\r') && width==1 && !tick && !verbatim) return true;
             else {

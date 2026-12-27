@@ -129,6 +129,19 @@ class Patterns(unittest.TestCase):
         self.assertEqual(node["column"], column(code, "/foo"))
         self.assertEqual(node["signature"], "javascript g")
 
+    def test_python_raw_fstring_before_static_pattern(self):
+        """
+        Skip the dynamic module header without swallowing the next regex.
+        """
+        source = r'''import re
+header = re.compile(rf"{name}\s*\{{")
+tail = re.compile(r"(?P<end>done)")
+'''
+        self.step({"module.py": source})
+        root, = self.nodes("embedded:regex")
+        capture, = self.nodes("embedded:regex-capture")
+        self.assertEqual((root["line"], capture["name"]), (3, "end"))
+
     def test_python_fragments(self):
         """A reference in a later fragment points back across ordinary source comments."""
         code = '''import re

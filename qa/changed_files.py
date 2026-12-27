@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 
+from grammar_integration import ANTLR, BISON, SAMPLE
 from stream import frames, invoke
 
 FLAGS = ('--incremental', '--semantic')
@@ -102,6 +103,41 @@ class ChangedFiles(unittest.TestCase):
         after = self.build('after', {'CMakeLists.txt': 'include_directories(ENABLED)',
                                      'a.c': source}, *FLAGS)
         self.compare(before, after, ['CMakeLists.txt', 'a.c'])
+
+    def test_grammar_profiles(self):
+        """
+        Compare normalized grammar rules independently of paths and storage.
+        """
+        files = {'a.nova': SAMPLE}
+        profiles = {'Flow.g4': ANTLR, 'Flow.y': BISON,
+                    'Different.g4': ANTLR.replace('forge', 'different')}
+        snapshots = {}
+        for name, grammar in profiles.items():
+            path = self.root / name
+            path.write_text(grammar)
+            options = (*FLAGS, '--grammar', '.nova=' + str(path))
+            directory = self.build(name + '.dir', files, *options)
+            archive = self.build(name + '.cta', files, *options, '--archive', '--segmented')
+            snapshots[name] = (directory, archive)
+        for before in snapshots['Flow.g4']:
+            for equivalent in snapshots['Flow.y']:
+                self.compare(before, equivalent, [])
+            for changed in snapshots['Different.g4']:
+                with self.subTest(before=before.name, changed=changed.name):
+                    self.reject(before, changed, b'language registry')
+                    self.reject(changed, before, b'language registry')
+
+    def test_missing_registry(self):
+        """
+        A registered but unused grammar still changes the analysis profile.
+        """
+        files = {'same.py': 'def same(): pass'}
+        path = self.root / 'Flow.g4'
+        path.write_text(ANTLR)
+        plain = self.build('plain', files, *FLAGS)
+        extended = self.build('extended', files, *FLAGS, '--grammar', '.nova=' + str(path))
+        self.reject(plain, extended, b'language registry')
+        self.reject(extended, plain, b'language registry')
 
     def test_incompatible(self):
         """

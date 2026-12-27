@@ -1,10 +1,18 @@
 #pragma once
 #include "proof/tokens.hpp"
 #include "proof/opens.hpp"
+#include "proof/witnesses.hpp"
 #include <algorithm>
 #include <unordered_set>
 
 namespace ct::documents::proof {
+
+// Empty type heads still hide outer names. All spellings borrow file tokens.
+struct Local {
+    View type;
+    bool witness=false;
+};
+using Names=std::unordered_map<View,Local>;
 
 struct Scope {
     String prefix;
@@ -12,7 +20,7 @@ struct Scope {
     Id indent;
     bool visible;
     View members;
-    std::unordered_set<View> variables;
+    Names variables;
     View opened;
     std::unordered_set<View> only;
     size_t import_base=0;
@@ -21,6 +29,9 @@ struct Scope {
     struct Open { View name; Id at; };
     std::vector<Open> opens{};
     Id selected_at=0;
+    // A later open or declaration must not retype an earlier variable.
+    struct Annotation { Id local; size_t opens; View selected; };
+    std::unordered_map<View,Annotation> annotations{};
 };
 
 struct Import {
@@ -44,9 +55,15 @@ inline bool syntax(View name) {
 class Binding {
     std::vector<Import> imports;
     std::unordered_map<String,Id> locals;
-    std::unordered_set<View> tails,bound;
-    using Names=std::unordered_set<View>;
-    Names quantified;
+    std::unordered_set<View> tails;
+    Names bound,quantified;
+    FilterWitnesses witnesses;
+    struct Initializer {
+        View name,type;
+        Id indent;
+        bool tactic=false,can_end=false;
+    };
+    Initializer initializing{};
     std::unordered_set<Id> protected_rules;
     std::unordered_map<View,Id> local_spaces;
     bool logical_group=false;
@@ -58,7 +75,7 @@ class Binding {
     struct Branch {
         Id line,column;
         size_t depth;
-        std::unordered_set<View> names;
+        Names names;
     };
     std::vector<Branch> branches;
     std::vector<std::pair<Id,Pos>> top;
@@ -70,17 +87,15 @@ class Binding {
     // module facts, so references never expand a product of modules and opens.
     String last_scope;
     Writer context;
-    void lean_import(Token token,View opened,bool selective,bool tactic) {
-        if (syntax(token.name) && !tails.contains(token.name.substr(token.name.rfind('.')+1))) {
-            // A reserved keyword may have a named tactic rule. Never fall
-            // back to a library term just because it has that spelling.
-            if (tactic) out.reference(current,token.pos,token.name,"lean:syntax-use");
-            return;
-        }
+    void capture_environment(View opened,size_t depth,size_t limit=View::npos) {
         context.data="lean:scope:";
-        context.text(scopes.back().prefix);
-        for (const auto& scope:scopes) {
-            for (auto [name,at]:scope.opens) {
+        context.text(scopes[depth-1].prefix);
+        for (size_t i=0;i<depth;++i) {
+            const auto& scope=scopes[i];
+            size_t count=scope.opens.size();
+            if (i+1==depth) count=std::min(count,limit);
+            for (size_t j=0;j<count;++j) {
+                auto [name,at]=scope.opens[j];
                 if (context.data.size()>32768) throw Invalid{};
                 context.text(scope.prefix);
                 context.text(name);
@@ -88,18 +103,58 @@ class Binding {
             }
         }
         if (!opened.empty()) {
-            for (auto it=scopes.rbegin();it!=scopes.rend();++it) {
-                if (it->opened!=opened) continue;
-                context.text(it->prefix);
+            for (size_t i=depth;i;--i) {
+                const auto& scope=scopes[i-1];
+                if (scope.opened!=opened) continue;
+                context.text(scope.prefix);
                 context.text(opened);
-                context.number(it->selected_at);
+                context.number(scope.selected_at);
                 break;
             }
         }
+    }
+
+    // Replay a new environment before its first reference only.
+    void lean_environment(Token token,View opened,size_t depth,size_t limit=View::npos) {
+        capture_environment(opened,depth,limit);
         if (last_scope!=context.data) {
             out.reference(current,token.pos,{},context.data);
             last_scope=context.data;
         }
+    }
+
+    // A receiver is local to the declaration, so only its first member
+    // can supply an edge. Later projections require another inferred type.
+    void local_member(Token token,Local local,size_t depth,size_t limit=View::npos) {
+        auto type=local.type;
+        auto dot=token.name.find('.');
+        if (type.empty() || dot==View::npos || token.name.find("«")!=View::npos) return;
+        auto member=token.name.substr(0,token.name.find('.',dot+1));
+        View opened;
+        if (type.find('.')==View::npos) {
+            for (size_t i=depth;i;--i) {
+                const auto& scope=scopes[i-1];
+                if (scope.opened.empty() || !scope.only.contains(type)) continue;
+                opened=scope.opened;
+                break;
+            }
+        }
+        lean_environment(token,opened,depth,limit);
+        // Witness uses already contributed qualified misses before their
+        // type became known. Preserve unknown sites in the same reports.
+        String key=local.witness && !imports.empty() ? "lean:witness:" : "lean:typed:";
+        out.reference(current,token.pos,member,key.append(type));
+    }
+
+    // Global names retain their original lexical and tactic fallback modes.
+    void lean_import(Token token,View opened,bool selective,bool tactic) {
+        if (syntax(token.name) && !tails.contains(token.name.substr(token.name.rfind('.')+1))) {
+            // A reserved keyword may have a named tactic rule. Never fall
+            // back to a library term just because it has that spelling.
+            if (tactic) out.reference(current,token.pos,token.name,"lean:syntax-use");
+            return;
+        }
+        lean_environment(token,opened,scopes.size());
         bool explicit_name=selective || token.name.find('.')!=View::npos;
         View mode=explicit_name ? "lean:use" : "lean:try";
         if (imports.empty()) mode="lean:dot";
@@ -192,22 +247,61 @@ class Binding {
         return true;
     }
 
-    // Bound variables hide both plain names and projection heads. Look
-    // up exact paths in lexical order before consulting an explicit open.
+    // Freeze opens at an annotation. A later declaration can still
+    // change the lexical target, so check its identity before replay.
+    Scope::Annotation annotation(const Scope& scope,View type) const {
+        auto found=lexical(scope.prefix,type);
+        Id id=found==locals.end() ? missing : found->second;
+        return {id,scope.opens.size(),scope.opened};
+    }
+
+    // Use only opens preceding the variable. A changed selective open
+    // cannot be reconstructed safely from the current selector list.
+    void section_member(Token token,View head,Local local,size_t depth) {
+        if (local.type.empty() || token.name.find('.')==View::npos) return;
+        const auto& scope=scopes[depth-1];
+        auto saved=scope.annotations.find(head);
+        if (saved==scope.annotations.end()) return;
+        // Parameters on the structure header precede entry into its body.
+        if (!scope.members.empty()) --depth;
+        auto now=annotation(scopes[depth-1],local.type);
+        const auto& old=saved->second;
+        if (old.local!=now.local || old.opens>now.opens || old.selected!=now.selected) return;
+        local_member(token,local,depth,old.opens);
+    }
+
+    // Term binders hide outer receiver types even when the inner type
+    // is unknown. Preserve the defining namespace for section variables.
+    bool local_name(View head,Token token={}) {
+        if (quantified.contains(head)) return true;
+        for (const auto& group:nested)
+            if (group.names.contains(head)) return true;
+        for (const auto& branch:branches)
+            if (branch.names.contains(head)) return true;
+        if (auto it=bound.find(head);it!=bound.end()) {
+            if (language==Language::lean) local_member(token,it->second,scopes.size());
+            return true;
+        }
+        for (size_t depth=scopes.size();depth;--depth) {
+            const auto& vars=scopes[depth-1].variables;
+            auto it=vars.find(head);
+            if (it==vars.end()) continue;
+            section_member(token,head,it->second,depth);
+            return true;
+        }
+        return false;
+    }
+
+    // Only unbound names can refer to a global path or opened declaration.
     void reference(Token token,bool tactic=false) {
         View name=token.name,head=name.substr(0,name.find('.'));
-        if (!is_name(name) || bound.contains(head) || quantified.contains(head)) return;
-        for (const auto& group:nested)
-            if (group.names.contains(head)) return;
-        for (const auto& branch:branches)
-            if (branch.names.contains(head)) return;
+        if (!is_name(name) || local_name(head,token)) return;
         View opened;
         bool selective=false;
         // A suffix miss rules out every local expansion without allocating
         // the cartesian product of namespaces and opened paths.
         bool possible=tails.contains(name.substr(name.rfind('.')+1));
         for (auto scope=scopes.rbegin();scope!=scopes.rend();++scope) {
-            if (scope->variables.contains(head)) return;
             if (possible && language!=Language::lean && local_reference(scope->prefix,token)) return;
             if (opened.empty() && (scope->only.empty() || scope->only.contains(head))) {
                 opened=scope->opened;
@@ -332,20 +426,19 @@ protected:
         return scopes.back().prefix+String(name);
     }
 
-    // Record a generated name at the attribute, retaining a navigable link
-    // to its source declaration without changing the owner of the proof.
-    void publish_generated(Token token,bool visible,bool restricted=false) {
-        // Lean's ext generator skips an already defined theorem.
-        if (restricted && locals.contains(qualified(token.name))) return;
-        Id origin=current;
-        current=add(token,"generated");
-        if (restricted && qualified(token.name).find('.')!=View::npos) {
-            protected_rules.insert(current);
-            out.define(current,"lean:protected");
+    // Link the generated declaration to its source. Return its ID for
+    // signature metadata, or missing when an explicit theorem wins.
+    Id publish_generated(Token token,bool visible,bool restricted=false) {
+        auto name=qualified(token.name);
+        if (restricted && locals.contains(name)) return missing;
+        Id generated=add(token,"generated");
+        if (restricted && name.find('.')!=View::npos) {
+            protected_rules.insert(generated);
+            out.define(generated,"lean:protected");
         }
-        out.local_link(current,origin,token.pos,"generated_from");
-        pending.push_back({current,qualified(token.name),visible});
-        current=origin;
+        out.local_link(generated,current,token.pos,"generated_from");
+        pending.push_back({generated,std::move(name),visible});
+        return generated;
     }
 
     // The owner is explicit because a continued structure header is parsed
@@ -396,6 +489,8 @@ protected:
         nested.clear();
         header_terms=language==Language::lean;
         proof_body=false;
+        witnesses.reset();
+        initializing={};
         bound.clear();
         quantified.clear();
         branches.clear();
@@ -405,8 +500,13 @@ protected:
     void declare(Token token,View kind,bool visible,bool nonrec=false) {
         // A type parameter remains in scope for every field or constructor.
         auto& parent=scopes.back();
-        if (language==Language::lean && !parent.members.empty() && current==parent.owner)
+        if (language==Language::lean && !parent.members.empty() && current==parent.owner) {
             parent.variables=std::move(bound);
+            for (auto [name,local]:parent.variables) {
+                if (!local.type.empty())
+                    parent.annotations[name]=annotation(scopes[scopes.size()-2],local.type);
+            }
+        }
         current=add(token,kind);
         if (language==Language::lean && kind=="field") out.define(current,"lean:receiver");
         tails.insert(token.name.substr(token.name.rfind('.')+1));
@@ -474,6 +574,11 @@ protected:
     }
 
     // Term and pattern scoping is implemented in proof/terms.hpp.
+    void witness_result(const Row& row,size_t at,bool after_colon);
+    void filter_witness(const Row& row,size_t at);
+    void local_declaration(const Row& row,size_t i,size_t end,bool variables);
+    void projected(const Row& row,size_t at);
+    void finish_initializer(const Row& row,size_t at);
     void clause(const Row& row);
     size_t pattern(const Row& row,size_t at,size_t end,size_t depth);
     Names& bindings(bool variables,bool parameter);

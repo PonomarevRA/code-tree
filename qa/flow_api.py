@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 
+from stream import invoke
 from c_api import Handle, Size, U32, View, ingest, load
 
 Read = c.CFUNCTYPE(c.c_int32, Handle, View, c.POINTER(View))
@@ -229,8 +230,84 @@ def http_flow(api, base):
         api.ct_flow_close(handle)
 
 
+def page_queries(api, snapshot, root, names):
+    """
+    Compare cold and cached lookups in a temporary source tree.
+
+    Open snapshot via api with root supplying files in names order. Mutate the
+    last file to check stale reads before and after reopening. Return the warm
+    report and the diagnostic bytes. A mismatch raises AssertionError.
+    """
+    handle = Handle()
+    points = [name.encode() + b':4:24' for name in names]
+    changed = root / names[-1]
+    original = changed.read_bytes()
+    assert api.ct_flow_open(bytes(snapshot), bytes(root), Read(), None, c.byref(handle)) == 0
+    try:
+        changed.write_bytes(b'// stale')
+        error = query(api, handle, points[-1], expected=-2)
+        assert b'stale' in error and names[-1].encode() in error, error
+        changed.write_bytes(original)
+        report = query(api, handle, *points)
+        assert report['status'] == 'complete' and report['parsedFiles'] == len(points)
+        files = [report['nodes'][entry['node']]['file'] for entry in report['roots']]
+        assert files == names, files
+        report['parsedFiles'] = 0
+        assert query(api, handle, *points) == report
+    finally:
+        api.ct_flow_close(handle)
+
+    # Reopening must drop even the cached successful read of the edited file.
+    changed.write_bytes(b'// stale')
+    assert api.ct_flow_open(bytes(snapshot), bytes(root), Read(), None, c.byref(handle)) == 0
+    try:
+        assert query(api, handle, points[-1], expected=-2) == error
+    finally:
+        api.ct_flow_close(handle)
+        changed.write_bytes(original)
+    return report, error
+
+
+def page_boundaries(api, cli, base):
+    """
+    Exercise two full pages and a short tail in plain and documented indexes.
+
+    Use cli to create directory and CTA fixtures under temporary base. Raise
+    AssertionError if api returns different paths, facts or diagnostics.
+    """
+    root = base / 'pages'
+    root.mkdir()
+    names = []
+    for number in range(129):
+        # Mix inline and heap-backed keys, sharing prefixes across both restarts.
+        prefix = 'A' if number < 70 else 'LongSharedPrefixBeyondInlineStorage'
+        name = f'{prefix}{number:03}.cs'
+        names.append(name)
+        body = (f'#if TRACE_ME\nclass C{number} {{\n /// <summary>Page probe.</summary>\n'
+                ' int F(int x) { return x; }\n}\n#endif\n')
+        (root / name).write_text(body, encoding='utf-8')
+    (root / 'Z.csproj').write_bytes(PROJECT)
+    probes = [names[i] for i in (0, 62, 63, 64, 126, 127, 128)]
+    results = []
+    for kind in ('plain', 'docs'):
+        folder = base / f'pages-{kind}'
+        archive = folder.with_suffix('.cta')
+        flags = ['--semantic', '--incremental', '--segmented']
+        if kind == 'docs':
+            flags.append('--docs')
+        invoke(cli, 'build', root, folder, *flags)
+        invoke(cli, 'pack', folder, archive)
+        for snapshot in (folder, archive):
+            results.append(page_queries(api, snapshot, root, probes))
+    assert all(result == results[0] for result in results)
+
+
 def main():
-    """Cover sparse and documented indexes with project-defined C# branches."""
+    """
+    Check C# flow with a shared library and optionally a matching CLI.
+
+    A second path argument enables directory and archive parity checks.
+    """
     api = library(sys.argv[1])
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp)
@@ -246,6 +323,8 @@ def main():
         batches(api, base)
         http_flow(api, base)
         eviction(api, base)
+        if len(sys.argv) > 2:
+            page_boundaries(api, sys.argv[2], base)
         api.ct_flow_close(None)
     print('flow API passed')
 

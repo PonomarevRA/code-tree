@@ -25,6 +25,98 @@ bool collected(const Node& n) {
            n.signature.find('.',dot+1)==Text::npos;
 }
 
+// Track module-level bindings in execution order. Only an explicit unittest
+// import can prove a base. Arbitrary TestCase names and computed bases abstain.
+class UnitTestBases {
+    std::unordered_set<Text> modules,bases;
+    Text active;
+
+    void forget(Text name) {
+        modules.erase(name);
+        bases.erase(name);
+    }
+
+    // Accept bare and qualified aliases, including parenthesized import lists.
+    void imports(py::Tokens line,bool from) {
+        size_t i=1;
+        bool standard=false;
+        if (from) {
+            while (i<line.size() && line[i].text!="import") ++i;
+            standard=(i==2 && line[1].text=="unittest") ||
+                     (i==4 && line[1].text=="unittest" && line[2].text=="." && line[3].text=="case");
+            ++i;
+        }
+        while (i<line.size()) {
+            auto name=line[i++].text;
+            if (name=="(" || name=="," || name==")") continue;
+            if (name=="*") { modules.clear(); bases.clear(); return; }
+            auto start=i;
+            while (i+1<line.size() && line[i].text==".") i+=2;
+            bool standardModule=i==start || (i==start+2 && line[start+1].text=="case");
+            auto bound=name;
+            if (i+1<line.size() && line[i].text=="as") { bound=line[i+1].text; i+=2; }
+            forget(bound);
+            if (!from && standardModule && name=="unittest") modules.insert(bound);
+            if (from && standard && name=="TestCase") bases.insert(bound);
+        }
+    }
+
+    bool testBase(py::Tokens line) const {
+        if (line.size()<5 || line[2].text!="(") return false;
+        for (size_t i=3;i+1<line.size();++i) {
+            if (line[i].depth!=1 || (i>3 && line[i-1].text!=",")) continue;
+            size_t end=i+1;
+            if (modules.contains(line[i].text) && i+3<line.size() &&
+                line[i+1].text=="." && line[i+2].text=="TestCase") end=i+3;
+            else if (!bases.contains(line[i].text)) continue;
+            if (line[end].text=="," || line[end].text==")") return true;
+        }
+        return false;
+    }
+
+    // A target list can bind several names and chained assignment has multiple
+    // target lists. Do not interpret an attribute or a subscript as a name binding.
+    void targets(py::Tokens line) {
+        for (size_t i=0;i<line.size();++i) {
+            if (line[i].text==":") break;
+            if (!line[i].word || (i && line[i-1].text==".")) continue;
+            if (i+1<line.size() && (line[i+1].text=="." || line[i+1].text=="[")) continue;
+            forget(line[i].text);
+        }
+    }
+
+    void statement(py::Tokens line) {
+        auto first=line.front().text;
+        if (first=="import" || first=="from") return imports(line,first=="from");
+        if (first=="class" && testBase(line)) active=line[1].text;
+        if ((first=="class" || first=="def") && line.size()>1) return forget(line[1].text);
+        if (first=="async" && line.size()>2 && line[1].text=="def") return forget(line[2].text);
+        if (first=="del") return targets(line.subspan(1));
+        size_t start=0;
+        for (size_t i=0;i<line.size();++i) {
+            if (line[i].depth || line[i].text!="=") continue;
+            targets(line.subspan(start,i-start));
+            start=i+1;
+        }
+    }
+
+public:
+    // A later module-level statement closes the class, including a redefinition.
+    void observe(py::Tokens line) {
+        active={};
+        size_t start=0;
+        for (size_t i=0;i<=line.size();++i) {
+            if (i!=line.size() && (line[i].depth || line[i].text!=";")) continue;
+            if (i>start) statement(line.subspan(start,i-start));
+            start=i+1;
+        }
+    }
+
+    bool matches(const Node& node,Text owner) const {
+        return !active.empty() && owner==active && node.kind=="method" && node.name.starts_with("test");
+    }
+};
+
 using Fixtures=std::unordered_map<Text,Id>;
 using Scopes=std::unordered_map<Text,Fixtures>;
 
@@ -112,10 +204,12 @@ Text Markers::classify(Text name) const {
 
 // Two statement-wise passes let a test request a fixture declared later
 // without retaining bodies, parameter lists or decorator arguments.
-void pytest(const File& file,Facts& facts) {
+void python(const File& file,Facts& facts) {
     bool discover=test_path(file.path);
     bool decorators=file.text.find("pytest")!=Text::npos;
-    if (!discover && !decorators) return;
+    bool unittest=file.text.find("unittest")!=Text::npos;
+    if (!discover && !decorators && !unittest) return;
+    UnitTestBases bases;
     std::unordered_map<uint64_t,Id> ids;
     auto location=[](const auto& n){ return (uint64_t(n.line)<<32)|n.column; };
     for (Id id=0;id<facts.nodes.size();++id) {
@@ -134,6 +228,7 @@ void pytest(const File& file,Facts& facts) {
         Text fixtureName;
         while (lexer.next(line,indent)) {
             if (line.empty()) continue;
+            if (unittest && !pass && !indent) bases.observe(line);
             auto at=[&](size_t i){ return i<line.size()?line[i].text:Text{}; };
             if (!indent && at(0)=="import" && at(1)=="pytest" && at(2)!="as") imported=true;
             if (!indent && at(0)=="from" && at(1)=="pytest" && at(2)=="import" && at(3)=="fixture") direct=true;
@@ -161,6 +256,9 @@ void pytest(const File& file,Facts& facts) {
             if (pass) {
                 // Parametrization may supply values that shadow fixtures.
                 if (cases.contains(id) && !parametrized) arguments(line,def+2,id,fixtures,owner,out);
+            } else if (unittest && bases.matches(node,owner)) {
+                // unittest methods are not pytest fixture consumers.
+                out.link(module,id,{node.line,node.column},"unittest.TestCase","test_case");
             } else if (isFixture && (!indent || node.kind=="method")) {
                 if (fixtureName=="default:") fixtureName=node.name;
                 if (!fixtureName.empty()) {

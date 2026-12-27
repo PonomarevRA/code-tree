@@ -171,6 +171,51 @@ class Archive(unittest.TestCase):
         invoke(CLI, 'unpack', self.archive, restored, fail=True)
         self.assertEqual(marker.read_text(), 'unchanged')
 
+    def test_mixed_index_rejected_before_publication(self):
+        """
+        Refuse foreign index artifacts on create and repack, leaving the old
+        generation byte-identical and ready for a no-op update.
+        """
+        other = self.root / 'other'
+        self.build(self.base, {'x.py': 'def alpha():\n    """First."""\n    return 1'}, '--docs')
+        self.build(other, {'x.py': 'def bravo():\n    """Other."""\n    return 1'}, '--docs')
+        initial = invoke(CLI, 'pack', self.base, self.archive)
+        original = self.archive.read_bytes()
+        expected = invoke(CLI, 'export', self.base)
+        fresh = self.root / 'new.cta'
+        for name in ('facts.cti', 'symbols.cts', 'bindings.ctb', 'docs.ndjson'):
+            with self.subTest(artifact=name):
+                path = self.base / name
+                saved = path.read_bytes()
+                foreign = (other / name).read_bytes()
+                self.assertNotEqual(saved, foreign)
+                path.write_bytes(foreign)
+                try:
+                    invoke(CLI, 'pack', self.base, fresh, fail=True)
+                    self.assertFalse(fresh.exists())
+                    invoke(CLI, 'pack', self.base, self.archive, fail=True)
+                finally:
+                    path.write_bytes(saved)
+                self.assertEqual(self.archive.read_bytes(), original)
+                self.assertEqual(invoke(CLI, 'export', self.archive), expected)
+                update = invoke(CLI, 'archive-update', self.archive, data=b''.join(frames({})))
+                self.assertEqual((update['generation'], update['written']), (initial['generation'], 0))
+                self.assertEqual(self.archive.read_bytes(), original)
+        replaced = invoke(CLI, 'pack', other, self.archive)
+        self.check_restore(other, 'valid', replaced['generation'])
+
+    def test_graph_only_pack(self):
+        """
+        A graph without an index remains readable across creation and replacement.
+        """
+        for generation, name in enumerate(('alpha', 'bravo'), 1):
+            folder = self.root / name
+            source = {'x.py': f'def {name}(): pass'}
+            invoke(CLI, 'stream', folder, data=b''.join(frames(source)))
+            result = invoke(CLI, 'pack', folder, self.archive)
+            self.assertEqual((result['generation'], result['files']), (generation, 1))
+            self.check_restore(folder, f'restored-{name}', generation)
+
     def test_repack(self):
         """A second pack publishes the new artifact set and drops removed sidecars."""
         self.build(self.base, {'lib.zzq': 'fn run(x) { return x; }'}, '--probabilistic')

@@ -6,8 +6,45 @@
 
 namespace ct::pipeline {
 using namespace storage;
-// Stable path order makes a full rebuild byte-identical to the same final change set.
-std::string metadata(const Files& files,const Options& options,Counts counts) {
+namespace {
+// File-local diagnostics never include source text. Count every event even
+// when the display budget only permits a prefix of the failed files.
+struct Diagnostics {
+    static constexpr size_t limit=100;
+    size_t failed=0,events=0;
+    std::ostringstream issues;
+
+    void add(const std::string& path,const Unit& unit,Text language,Spool& spool) {
+        events+=unit.errors;
+        if (++failed>limit) return;
+        if (failed>1) issues<<',';
+        bool python=language=="native-python";
+        issues<<R"({"path":)"<<quote(path)<<R"(,"provider":)"<<quote(language)
+              <<R"(,"code":)"<<quote(python?"PYTHON_ANALYSIS":"NATIVE_ANALYSIS")
+              <<R"(,"count":)"<<unit.errors;
+        if (python) {
+            auto facts=unit.lazy?declarations_only(path,unit,*spool.graph):unpack(path,spool.load(unit.slice));
+            Text data=facts.declarations;
+            if (data.starts_with("PYE1") && data.size()==12) {
+                Reader location{data.substr(4)};
+                issues<<R"(,"line":)"<<location.number()<<R"(,"column":)"<<location.number();
+            }
+        }
+        issues<<'}';
+    }
+
+    void append(std::ostream& out) const {
+        if (!failed) return;
+        out<<R"(,"diagnostics":{"errorCount":)"<<events<<R"(,"failedFileCount":)"<<failed
+           <<R"(,"truncated":)"<<(failed>limit?"true":"false")<<R"(,"issues":[)"<<issues.str()<<"]}";
+    }
+};
+}
+
+// Freeze file metadata while lazy summaries are still mapped. Only final
+// graph counts depend on the later streaming link pass.
+std::function<std::string(Counts)> metadata(const Files& files,const Options& options,Spool& spool) {
+    Diagnostics diagnostics;
     uint64_t digest=14695981039346656037ULL;
     size_t recognized=0,abstained=0,rejected=0;
     std::map<std::string,std::pair<size_t,size_t>> providers;
@@ -29,12 +66,10 @@ std::string metadata(const Files& files,const Options& options,Counts counts) {
         auto& [total,errors]=providers[language];
         ++total;
         errors+=unit.errors;
+        if (unit.errors) diagnostics.add(path,unit,language,spool);
     }
     std::ostringstream out;
-    out << R"({"format":"CTG1","manifestFnv64":")" << std::hex << std::setw(16)
-        << std::setfill('0') << digest << std::dec << R"(","nodes":)" << counts.nodes
-        << R"(,"edges":)" << counts.edges << R"(,"unresolved":)" << counts.unresolved
-        << R"(,"providers":{)";
+    out << R"(,"providers":{)";
     bool first=true;
     for (auto& [name,values]:providers) {
         if (!first) out<<',';
@@ -58,8 +93,15 @@ std::string metadata(const Files& files,const Options& options,Counts counts) {
     if (options.infer)
         out<<R"(,"inference":{"recognized":)"<<recognized<<R"(,"abstained":)"<<abstained
            <<R"(,"rejected":)"<<rejected<<'}';
+    diagnostics.append(out);
     out<<'}';
-    return out.str();
+    return [digest,tail=out.str()](Counts counts) {
+        std::ostringstream json;
+        json << R"({"format":"CTG1","manifestFnv64":")" << std::hex << std::setw(16)
+             << std::setfill('0') << digest << std::dec << R"(","nodes":)" << counts.nodes
+             << R"(,"edges":)" << counts.edges << R"(,"unresolved":)" << counts.unresolved << tail;
+        return json.str();
+    };
 }
 
 }

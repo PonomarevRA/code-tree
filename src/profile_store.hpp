@@ -12,5 +12,6 @@ void remove(Spool& spool,const std::string& path);
 void replace(Spool& spool,const File& file);
 WriteStats save(const fs::path& folder,const fs::path& previous,Spool& spool);
 void render(const fs::path& folder,double threshold,std::ostream& out,const fs::path& calibration={});
-void verify(const fs::path& folder,const Snapshot& graph);
+// Return the validated mapping so archive writers never reopen the profile by name.
+std::unique_ptr<Mapping> verify(const fs::path& folder,const Snapshot& graph);
 }

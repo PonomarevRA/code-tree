@@ -365,10 +365,11 @@ class Scanner final : public Binding {
         auto token=row[at++];
         declare(token,kind,visible,nonrec);
         nonrec=false;
+        Signature::Conclusion translated;
         if (kind=="class" || kind=="structure" || kind=="inductive") {
             out.define(current,"lean:nominal:"+qualified(token.name));
         } else if (kind=="definition" || kind=="theorem") {
-            Signature(row,at).record(out,current,qualified(token.name),[this](View name) {
+            translated=Signature(row,at).record(out,current,qualified(token.name),scopes.back().prefix,[this](View name) {
                 for (const auto& scope:scopes)
                     if (scope.variables.contains(name)) return true;
                 return false;
@@ -376,8 +377,10 @@ class Scanner final : public Binding {
         }
         if (abbrev) parents.alias(qualified(token.name));
         extensional.generated(token,kind,[&](Token extra) { publish_generated(extra,visible,true); });
-        if (auto extra=additive.generated(token,scopes.back().prefix))
-            publish_generated(*extra,visible);
+        if (auto extra=additive.generated(token,scopes.back().prefix)) {
+            Id generated=publish_generated(*extra,visible);
+            translated.publish(out,generated);
+        }
         if (kind!="structure" && kind!="class" && kind!="inductive") {
             terms(row,at);
             return;

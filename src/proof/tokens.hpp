@@ -134,6 +134,7 @@ class Lexer {
     // Split keywords and delimiters while keeping a dotted identifier intact.
     size_t width(View line) const {
         if (language==Language::agda) return agda_width(line);
+        if (language==Language::lean && line.starts_with("<->")) return 3;
         if (line.starts_with(":=") || line.starts_with("=>") || line.starts_with("->")) return 2;
         if (language==Language::lean) return lean_width(line);
         if (!word(line.front()) && line.front()!='.') return 1;

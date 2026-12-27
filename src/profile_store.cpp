@@ -205,12 +205,14 @@ WriteStats save(const fs::path& folder,const fs::path& previous,Spool& spool) {
     return output.finish();
 }
 
-// Full verification independently replays all rule contributions.
-void verify(const fs::path& folder,const Snapshot& graph) {
+// Check the profile in folder against graph and recompute rule contributions.
+// Return the pinned mapping on success and throw on inconsistent evidence.
+std::unique_ptr<Mapping> verify(const fs::path& folder,const Snapshot& graph) {
     Spool stored,rebuilt;
     load(folder,graph,stored);
     for (const auto& [path,row]:stored.profiles)
         adjust(rebuilt,path,decode(row.prior),true);
     if (stored.ruleCounts!=rebuilt.ruleCounts) throw std::runtime_error("inconsistent profile totals");
+    return std::move(stored.profileMap);
 }
 }

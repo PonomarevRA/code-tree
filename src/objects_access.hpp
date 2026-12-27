@@ -1,5 +1,6 @@
 #pragma once
 #include "objects_names.hpp"
+#include "objects.hpp"
 
 namespace ct::objects {
 struct Owner {
@@ -23,6 +24,7 @@ class Expressions : public Syntax {
         }
     };
     std::unordered_map<uint64_t,Id> arities;
+    const ScriptArrows& arrows;
 
     // A tracked assignment must end at an unambiguous expression boundary.
     // A conditional or arithmetic expression cannot borrow its left operand's type.
@@ -169,7 +171,8 @@ class Expressions : public Syntax {
     }
 
 protected:
-    using Syntax::Syntax;
+    Expressions(const File& input,const Project& project,Methods* cache,const ScriptArrows& ranges):
+        Syntax(input,project,cache),arrows(ranges) {}
     Id access_count=0;
 
     // Reuse arity and call coordinates from the ordinary language provider.
@@ -183,16 +186,35 @@ protected:
         }
     }
 
-    // Each method owns a separate scope stack. Skip nested function bodies
-    // that the lexical provider intentionally leaves out of its caller.
+    // A method starts a fresh type environment. Nested arrows inherit its
+    // lexical this and unshadowed locals, including inferred factory results.
     void body(const Owner& owner,Id caller,Index begin,Index end,Variables params,bool is_static) {
+        State state;
+        state.scopes.push_back(std::move(params));
+        visit(state,owner,caller,begin,end,is_static);
+    }
+
+    // Enter only callbacks identified by the lexical pass. Keep half-open
+    // ranges and call ownership aligned with the already published references.
+    void visit(State& state,const Owner& owner,Id caller,Index begin,Index end,bool is_static) {
         static const Names skip{"return","throw","new","this","super","if","else","for","while",
             "do","switch","case","break","continue","instanceof","try","catch","true","false","null",
             "synchronized","finally","final","assert","yield","class","function","await","typeof"};
-        State state;
-        state.scopes.push_back(std::move(params));
         for (Index i=begin;i<end;++i) {
             auto v=at(i);
+            if (v=="=>" && !java) {
+                auto found=arrows.by_arrow.find(i);
+                if (found!=arrows.by_arrow.end()) {
+                    const auto& nested=found->second;
+                    if (state.scopes.size()>=96 || nested.begin<=i || nested.end>end) throw Invalid{};
+                    state.scopes.emplace_back();
+                    for (auto name:nested.shadows) state.scopes.back().emplace(name,Receiver{});
+                    visit(state,owner,nested.caller,nested.begin,nested.end,is_static);
+                    state.scopes.pop_back();
+                    i=at(i+1)=="{" ? nested.end : nested.end-1;
+                    continue;
+                }
+            }
             if (v=="{") {
                 if (at(i-1)=="=>" || at(i-1)=="->" || anonymous_class(i)) { i=next(i)-1; continue; }
                 if (state.scopes.size()>=96) throw Invalid{};

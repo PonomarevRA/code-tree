@@ -5,6 +5,9 @@
 #include <optional>
 #include "structure_flags.hpp"
 #include "query.hpp"
+#include "graph/redundancy.hpp"
+#include "graph/motifs.hpp"
+#include "graph/proof_slice.hpp"
 #include "impact.hpp"
 #include "trace.hpp"
 #include "impact_changes.hpp"
@@ -40,12 +43,15 @@ code-tree archive-update ARCHIVE [--plugin LIB ...] [--grammar .suffix=FILE ...]
 code-tree archive-read ARCHIVE ARTIFACT OFFSET LENGTH
 code-tree archive-compact ARCHIVE NEW_ARCHIVE [--background]
 code-tree stats|verify|export SNAPSHOT
+code-tree redundancy SNAPSHOT [--limit N] [--budget N]
+code-tree motifs SNAPSHOT [--depth 2..8] [--limit N] [--budget N]
+code-tree proof-slice SNAPSHOT [[--] KEY] [--limit N] [--budget N]
 code-tree node|stable SNAPSHOT ID
 code-tree symbol|search|callers|callees|tree SNAPSHOT KEY [--limit N]
 code-tree changed-files BEFORE AFTER
 code-tree impact SNAPSHOT (--file PATH ... | --node ID ...) [--budget N]
 code-tree trace SNAPSHOT --source ROOT --at FILE:LINE:COLUMN [--at ...] [--direction backward|forward|both] [--budget N]
-code-tree path SNAPSHOT FROM TO [--budget N]
+code-tree path SNAPSHOT FROM TO [--depth N] [--direction forward|reverse|both] [--budget N]
 )";
 
 // Parse strict decimal integers instead of accepting prefixes or negative limits.
@@ -56,6 +62,73 @@ size_t positive(Text value,size_t limit=10000) {
     if (result.ec!=std::errc{} || result.ptr!=end || !n || n>limit)
         throw std::invalid_argument("expected an integer from 1 to "+std::to_string(limit));
     return n;
+}
+
+// Parse an optional depth in edges, a global edge budget and the traversal
+// direction. Reject repeated options so argument order cannot mask an error.
+PathRequest path_request(const std::vector<Text>& args) {
+    if (args.size()<4) throw std::invalid_argument("expected FROM TO");
+    PathRequest request;
+    bool depth=false,budget=false,direction=false;
+    for (size_t i=4;i<args.size();i+=2) {
+        if (i+1==args.size() || args[i+1].empty())
+            throw std::invalid_argument("missing path option value");
+        auto value=args[i+1];
+        if (args[i]=="--depth" && !depth) {
+            request.depth=value=="0" ? 0 : positive(value);
+            depth=true;
+        } else if (args[i]=="--budget" && !budget) {
+            request.budget=positive(value);
+            budget=true;
+        } else if (args[i]=="--direction" && !direction) {
+            if (value=="reverse") request.direction=PathDirection::reverse;
+            else if (value=="both") request.direction=PathDirection::both;
+            else if (value!="forward") throw std::invalid_argument("invalid path direction");
+            direction=true;
+        } else throw std::invalid_argument("invalid path option");
+    }
+    return request;
+}
+
+// Share the strict option syntax across the graph reports. A proof slice can
+// emit all its nodes and edges, so its detail limit can exceed the example cap.
+// Only motifs accepts a depth for its paired neighborhood and path searches.
+void graph_report(const std::vector<Text>& args) {
+    RedundancyRequest request;
+    const auto command=args[0];
+    Text target;
+    size_t i=2;
+    if (command=="proof-slice" && i<args.size()) {
+        // A coordinate may start with a dash. Only the two named options
+        // omit the target, and "--" quotes even a name equal to an option.
+        if (args[i]!="--limit" && args[i]!="--budget") {
+            if (args[i]=="--") ++i;
+            if (i==args.size() || args[i].empty())
+                throw std::invalid_argument("missing proof target");
+            target=args[i++];
+        }
+    }
+    size_t depth=0;
+    bool limit=false,budget=false;
+    for (;i<args.size();i+=2) {
+        if (i+1==args.size()) throw std::invalid_argument("missing graph option value");
+        if (args[i]=="--limit" && !limit) {
+            request.limit=positive(args[i+1],command=="proof-slice" ? 1000000 : 10000);
+            limit=true;
+        } else if (args[i]=="--budget" && !budget) {
+            request.budget=positive(args[i+1],UINT32_MAX);
+            budget=true;
+        } else if (command=="motifs" && args[i]=="--depth" && !depth) {
+            depth=positive(args[i+1],maxMotifDepth);
+            if (depth<2) throw std::invalid_argument("motifs depth must be 2..8");
+        } else throw std::invalid_argument("invalid graph option");
+    }
+    Snapshot graph(args[1]);
+    if (command=="proof-slice")
+        return proof_slice(graph,target,request.limit,request.budget,std::cout);
+    if (command=="motifs")
+        return motifs(graph,request.limit,request.budget,std::cout,depth ? depth : 2);
+    redundancy(graph,request,std::cout);
 }
 
 // Counters describe payload writes, excluding filesystem metadata.
@@ -135,7 +208,8 @@ void detect_language(const std::vector<Text>& args) {
               << ",\"score\":" << result.score << ",\"reason\":" << quote(result.reason) << "}\n";
 }
 
-// Reject unsupported compiler flags explicitly. No fallback process is ever started.
+// Dispatch CLI arguments a without argv[0] and write the result to stdout.
+// Invalid commands raise std::invalid_argument. Snapshot errors propagate to main.
 void execute(const std::vector<Text>& a) {
     if (a.size()==1 && a[0]=="--version") return print_version(std::cout);
     if (!a.empty() && a[0]=="detect-language") return detect_language(a);
@@ -170,9 +244,10 @@ void execute(const std::vector<Text>& a) {
     if (cmd=="trace") return trace_values(a);
     // Read commands accept the same snapshot path in either storage form.
     // Pin one generation for every logical file opened by this command.
+    bool report=cmd=="redundancy" || cmd=="motifs" || cmd=="proof-slice";
     bool read=cmd=="impact" || cmd=="profile" || cmd=="stats" || cmd=="export" || cmd=="verify" ||
               cmd=="symbol" || cmd=="search" || cmd=="callers" || cmd=="callees" ||
-              cmd=="node" || cmd=="stable" || cmd=="tree" || cmd=="path";
+              cmd=="node" || cmd=="stable" || cmd=="tree" || cmd=="path" || report;
     std::optional<ArchiveView> archiveView;
     std::optional<ArchiveSession> access;
     if (read && fs::is_regular_file(fs::symlink_status(a[1]))) {
@@ -185,6 +260,7 @@ void execute(const std::vector<Text>& a) {
         if (cmd=="verify") archiveView->verify();
     }
     if (cmd=="impact") return impact(Snapshot(a[1]),impact_request(a),std::cout);
+    if (report) return graph_report(a);
     if (cmd=="profile") {
         double minimum=0;
         fs::path calibration;
@@ -271,16 +347,17 @@ void execute(const std::vector<Text>& a) {
         return;
     }
     if (!read) throw std::invalid_argument("unknown command");
-    Text key,target;
+    Text key;
     size_t limit=20;
     if (cmd=="stats" || cmd=="export" || cmd=="verify") {
         if (a.size()!=2) throw std::invalid_argument("expected a snapshot");
     } else if (cmd=="path") {
-        if (a.size()!=4 && !(a.size()==6 && a[4]=="--budget"))
-            throw std::invalid_argument("expected FROM TO [--budget N]");
-        key=a[2];
-        target=a[3];
-        limit=a.size()==6 ? positive(a[5]) : 10000;
+        auto request=path_request(a);
+        Snapshot graph(a[1]);
+        auto result=shortest_path(graph,graph.find(a[2]),graph.find(a[3]),request);
+        write_path(graph,result,std::cout);
+        std::cout << '\n';
+        return;
     } else {
         if (a.size()!=3 && !(a.size()==5 && a[3]=="--limit" && cmd!="node" && cmd!="stable"))
             throw std::invalid_argument("expected KEY [--limit N]");
@@ -295,7 +372,7 @@ void execute(const std::vector<Text>& a) {
     } else if (cmd=="symbol") {
         auto ids=SymbolIndex(a[1],graph).exact(graph,key,limit+1);
         symbol_rows(graph,ids,limit,std::cout);
-    } else query(graph,cmd,key,target,limit,std::cout);
+    } else query(graph,cmd,key,"",limit,std::cout);
 }
 }
 

@@ -170,8 +170,10 @@ Loader directory_loader(const fs::path& root) {
     };
 }
 
+// Own the validated graph and the data needed for lazy C# source reads.
 struct Source::Impl {
     Options options;
+    std::vector<std::string> pageKeys;
     storage::Spool spool;
     Loader read;
     size_t parsed=0,clock=0,retained=0;
@@ -202,8 +204,33 @@ struct Source::Impl {
             storage::load_cache(options,spool,storage::CacheUse::inspect);
         }
         if (!options.incremental) throw std::invalid_argument(required);
-        if (spool.docs) index_documented();
+        if (options.documentation) index_documented();
         else if (options.semantic) storage::restore_settings(spool);
+        release_validation_buffers();
+    }
+
+    // Drop sidecars after validation and project restoration. Documented rows
+    // own their paths. Lazy lookups still need symbols and the page boundaries.
+    void release_validation_buffers() {
+        if (options.documentation) {
+            spool.pages.clear();
+            spool.directory={};
+            spool.symbols.reset();
+            spool.docs.reset();
+        } else {
+            // Each last key borrows facts.cti. Reserve once so even short
+            // strings keep a stable address for the lifetime of the spool.
+            pageKeys.reserve(spool.pages.size());
+            for (auto& page:spool.pages) {
+                pageKeys.emplace_back(page.last);
+                page.last=pageKeys.back();
+            }
+        }
+        spool.bindings.reset();
+        spool.languageManifest.reset();
+        spool.records={};
+        spool.frames={};
+        spool.cache.reset();
     }
 
     // Documentation lengths share a sequential stream with no page restart
@@ -232,7 +259,7 @@ struct Source::Impl {
 
     // A normal lookup decodes at most one group of 64 directory entries.
     DirectoryRow directory_row(Text path) const {
-        if (spool.docs) {
+        if (options.documentation) {
             auto row=documented.find(path);
             if (row!=documented.end()) return row->second;
         } else {

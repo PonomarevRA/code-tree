@@ -54,7 +54,34 @@ static int check_blocks(const char *directory) {
     return 0;
 }
 
-/* Verify both ends, bounds checks and error handling through the shared library. */
+/*
+   Exercise a single directed call through the typed path API. A short buffer
+   reports the full length and does not change the outcome of the search.
+*/
+static int check_paths(ct_snapshot *snapshot, uint32_t caller, uint32_t target) {
+    ct_site edge;
+    ct_path_result result;
+    CHECK(ct_shortest_path(snapshot,caller,target,CT_PATH_FORWARD,1,1,NULL,0,&result)==CT_MORE);
+    CHECK(result.status==CT_PATH_FOUND && result.length==1 && result.examined==1);
+    CHECK(ct_shortest_path(snapshot,target,caller,CT_PATH_REVERSE,1,1,&edge,1,&result)==CT_OK);
+    CHECK(result.status==CT_PATH_FOUND && result.length==1 && result.examined==1);
+    CHECK(edge.source==caller && edge.target==target && edge.name.size==1 && edge.name.data[0]=='f');
+    CHECK(ct_shortest_path(snapshot,target,caller,CT_PATH_FORWARD,1,1,NULL,0,&result)==CT_OK);
+    CHECK(result.status==CT_PATH_NONE && !result.length && !result.examined);
+    CHECK(ct_shortest_path(snapshot,target,caller,CT_PATH_BOTH,0,1,NULL,0,&result)==CT_OK);
+    CHECK(result.status==CT_PATH_DEPTH_EXHAUSTED && !result.length && result.examined==1);
+    CHECK(ct_shortest_path(snapshot,target,target,CT_PATH_BOTH,0,1,NULL,0,&result)==CT_OK);
+    CHECK(result.status==CT_PATH_FOUND && !result.length && !result.examined);
+    CHECK(ct_shortest_path(snapshot,caller,target,3,1,1,&edge,1,&result)==CT_INVALID);
+    CHECK(ct_shortest_path(snapshot,caller,target,0,1,0,&edge,1,&result)==CT_INVALID);
+    CHECK(ct_shortest_path(snapshot,caller,target,0,10001,1,&edge,1,&result)==CT_INVALID);
+    CHECK(ct_shortest_path(snapshot,caller,CT_UNRESOLVED,0,1,1,&edge,1,&result)==CT_INVALID);
+    CHECK(ct_shortest_path(snapshot,caller,target,0,1,1,NULL,1,&result)==CT_INVALID);
+    CHECK(ct_shortest_path(snapshot,caller,target,0,1,1,&edge,1,NULL)==CT_INVALID);
+    CHECK(ct_shortest_path(NULL,caller,target,0,1,1,&edge,1,&result)==CT_INVALID);
+    return 0;
+}
+
 /* No snapshot or NUL terminator is required for recognition. */
 static int check_detection(void) {
     ct_detection result;
@@ -103,6 +130,7 @@ int main(int argc, char **argv) {
     CHECK(site.source==caller && site.target==target);
     CHECK(ct_get_site(snapshot,target,CT_INCOMING,0,&site)==CT_OK);
     CHECK(site.source==caller && site.target==target);
+    CHECK(check_paths(snapshot,caller,target)==0);
     CHECK(ct_stable_id(snapshot,target,stable)==CT_OK && strlen(stable)==32);
     CHECK(ct_get_site(snapshot,target,CT_INCOMING,1,&site)==CT_INVALID);
     CHECK(ct_get_node(snapshot,CT_UNRESOLVED,&node)==CT_INVALID);

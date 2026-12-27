@@ -114,9 +114,18 @@ public:
             if (link(ready().c_str(),dest.c_str())) fail("publish archive");
             return;
         }
-        if (fs::exists(fs::symlink_status(dest))) throw std::runtime_error("output exists");
-        fs::rename(ready(),dest);
+        // A check followed by rename can replace another writer's empty directory.
+        throw std::runtime_error("exclusive directory publication unavailable");
 #endif
     }
 };
+
+// The encoder and the final no-replace operation share a private sibling.
+// RAII removes the entire candidate on failure and only its container on success.
+template<class Encode>
+void publish_directory(const fs::path& destination,Encode&& encode) {
+    Stage stage(destination);
+    encode(stage.ready());
+    stage.publish(destination);
+}
 }

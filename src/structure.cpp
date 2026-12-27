@@ -27,6 +27,13 @@ Id Tree::declaration(Point p) const {
     return module;
 }
 
+// A lexical lambda already has a call-site owner at this UTF-16 anchor.
+Id Tree::callback(Point p) const {
+    auto hit=locations.find(key(p));
+    if (hit==locations.end() || facts.nodes[hit->second].kind!="lambda") return module;
+    return hit->second;
+}
+
 // Link existing native declarations into the outline. The module resolver
 // already links syntax-only declarations and add() links recovered ones.
 void Tree::attach(Id parent,Id child) {
@@ -52,7 +59,16 @@ void Tree::transfer(Id from,Id to,Point at,Text name,Text relation) {
 Id Tree::statement(Id parent,Point at,Text kind) {
     uint32_t group=CT_BLOCK_LOOPS;
     if (kind=="if" || kind=="elif" || kind=="else") group=CT_BLOCK_BRANCHES;
-    else if (kind=="lambda") group=CT_BLOCK_LAMBDAS;
+    else if (kind=="lambda") {
+        group=CT_BLOCK_LAMBDAS;
+        // JS/TS callbacks with call sites already have a lexical caller at
+        // this anchor. Reuse it so the outline and calls agree on ownership.
+        auto child=callback(at);
+        if (enabled(group) && child!=module) {
+            attach(parent,child);
+            return child;
+        }
+    }
     return enabled(group)?add(parent,at,kind):parent;
 }
 

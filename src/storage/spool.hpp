@@ -2,6 +2,7 @@
 #include "symbol_index.hpp"
 #include "context.hpp"
 #include "storage/scratch.hpp"
+#include <optional>
 
 namespace ct::storage {
 // Verified group boundaries. The last path restarts prefix coding on the
@@ -20,6 +21,8 @@ struct FilePage {
 struct Spool {
     Context context;
     Text records,frames,directory;
+    // Borrow the normalized registry from the mapped cache. Absence is a distinct profile.
+    std::optional<Text> languageManifest;
     std::vector<FilePage> pages;
     size_t selected=SIZE_MAX;
     bool partial() const { return selected!=SIZE_MAX; }

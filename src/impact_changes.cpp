@@ -1,6 +1,7 @@
 #include "impact_changes.hpp"
 #include "archive_session.hpp"
 #include "storage/page_reader.hpp"
+#include <optional>
 
 namespace ct {
 namespace {
@@ -33,14 +34,17 @@ class Directory {
     bool relative=false;
 public:
     Options options;
+    std::optional<std::string> languageManifest;
     std::string path;
     uint64_t fingerprint=0,config=0;
 
-    // Pin the directory bytes and the expected file and node totals.
+    // Open folder with the archive budget cacheBytes and retain the verified
+    // directory. Copy the registry before the local spool unmaps the fact cache.
     Directory(const fs::path& folder,size_t cacheBytes) {
         options.previous=folder;
         storage::Spool spool;
         open_index(options,spool,cacheBytes);
+        if (spool.languageManifest) languageManifest.emplace(*spool.languageManifest);
         symbols=std::move(spool.symbols);
         documentation=std::move(spool.docs);
         rows.data=spool.directory;
@@ -73,9 +77,13 @@ public:
     }
 };
 
-// Encoding and documentation options may vary. Mixing analysis settings
-// would make an empty source delta misleading.
-void require_compatible(const Options& a,const Options& b) {
+// Reject differing analysis profiles before comparing paths in left and right.
+// Encoding and documentation options may vary without changing the analysis.
+void require_compatible(const Directory& left,const Directory& right) {
+    if (left.languageManifest!=right.languageManifest)
+        throw std::invalid_argument("changed-files requires a matching language registry");
+    const auto& a=left.options;
+    const auto& b=right.options;
     if (a.semantic!=b.semantic || a.infer!=b.infer || a.probabilistic!=b.probabilistic ||
         a.structure!=b.structure || a.defines!=b.defines)
         throw std::invalid_argument("changed-files requires matching analysis options and defines");
@@ -85,7 +93,7 @@ void require_compatible(const Options& a,const Options& b) {
 // Merge in source order, including zero-declaration files and either tail.
 std::vector<std::string> changed_files(const fs::path& before,const fs::path& after,size_t cacheBytes) {
     Directory left(before,cacheBytes),right(after,cacheBytes);
-    require_compatible(left.options,right.options);
+    require_compatible(left,right);
     std::vector<std::string> result;
     bool old=left.advance(),fresh=right.advance();
     while (old || fresh) {

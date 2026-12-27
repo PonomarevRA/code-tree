@@ -228,8 +228,8 @@ class Scanner : public Expressions {
     }
 
 public:
-    Scanner(const File& f,Facts& data,const Project& project,Methods* cache):
-        Expressions(f,project,cache),facts(data),methods(cache) {}
+    Scanner(const File& f,Facts& data,const Project& project,Methods* cache,const ScriptArrows& arrows):
+        Expressions(f,project,cache,arrows),facts(data),methods(cache) {}
 
     // Declarations precede access rows, enabling an index pass without decoding
     // every reference. Both sections contain owned names and integer facts only.

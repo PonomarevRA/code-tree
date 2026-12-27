@@ -24,9 +24,11 @@ class Index {
     std::vector<Definition> definitions;
     std::unordered_set<View> tails;
     std::unordered_set<Id> protected_rules;
-    std::unordered_set<Id> receivers,nominals;
+    std::unordered_set<Id> receivers;
+    std::unordered_map<Id,View> nominals;
     std::unordered_set<String> types;
-    std::unordered_map<Id,View> results;
+    struct Result { View type; Id arguments; };
+    std::unordered_map<Id,Result> results;
     std::unordered_map<String,std::vector<Id>> qualified_types;
     std::unordered_map<View,std::vector<Id>> namespaces;
 
@@ -111,7 +113,7 @@ public:
     }
 
     // Store a definition once. Views point into stable unordered_map keys.
-    void add(Id module,Id node,View key,View name) {
+    void add(Id module,Id node,View key,View name,Id arguments) {
         if (key=="lean:public-import" || key=="lean:private-import") {
             auto destination=intern(String(name));
             ++modules[destination].consumers;
@@ -123,13 +125,13 @@ public:
         if (key.starts_with("lean:nominal:")) {
             auto type=key.substr(sizeof("lean:nominal:")-1);
             auto dot=type.rfind('.');
-            if (dot==View::npos) nominals.insert(node);
-            else qualified_types[String(type.substr(dot+1))].push_back(module);
+            nominals.emplace(node,*types.emplace(type).first);
+            if (dot!=View::npos) qualified_types[String(type.substr(dot+1))].push_back(module);
             return;
         }
         if (key.starts_with("lean:result:")) {
             auto type=types.emplace(key.substr(sizeof("lean:result:")-1)).first;
-            results.emplace(node,*type);
+            results.emplace(node,Result{*type,arguments});
             return;
         }
         if (!key.starts_with(blueprint)) throw std::runtime_error("invalid Lean export");
@@ -272,16 +274,32 @@ class Lookup {
         });
     }
 
-    // Dot notation is a fallback only. Resolve the value, a unique root
-    // type and an actual member in that order. Never bind a typo to just
-    // the value. Preserve both spellings at the original token position.
-    void member(Id caller,const Site& site,Graph& graph) {
+    // Resolve an explicit binder type in the recorded scope, then look
+    // up its exact member. Never retry the same suffix on another type.
+    void typed_member(View type,View name) {
+        auto dot=name.find('.');
+        if (dot==View::npos) return;
+        auto tail=name.substr(dot+1);
+        if (!index.tails.contains(tail) && !local_tails.contains(tail)) return;
+        resolve(type);
+        auto nominal=index.nominals.find(target);
+        target=absent;
+        if (collision || nominal==index.nominals.end()) return;
+        match(scratch.assign(nominal->second).append(name.substr(dot)));
+        if (!index.receivers.contains(target)) target=absent;
+    }
+
+    // Resolve the receiver, its result after the written arguments, and
+    // finally a real member. Parenthesized terms already visit the receiver
+    // at its own position, whereas a single dotted token needs two edges.
+    void member(Id caller,const Site& site,View value,Id arguments,Graph& graph) {
         View name=site.name;
         auto dot=name.rfind('.');
         if (dot==View::npos || name.find("«")!=View::npos) return;
         auto tail=name.substr(dot+1);
         if (!index.tails.contains(tail) && !local_tails.contains(tail)) return;
-        View value=name.substr(0,dot);
+        bool separate=!value.empty();
+        if (!separate) value=name.substr(0,dot);
         resolve(value);
         Id receiver=target;
         target=absent;
@@ -290,8 +308,8 @@ class Lookup {
         if (collision) { collision=false; return; }
         if (receiver==absent || receiver==base+caller) return;
         auto result=index.results.find(receiver);
-        if (result==index.results.end()) return;
-        scratch.assign(result->second);
+        if (result==index.results.end() || arguments!=result->second.arguments) return;
+        scratch.assign(result->second.type);
         // Competing qualified types require the declaration's full Lean
         // environment, which a consumer's imports cannot reconstruct.
         auto shadow=index.qualified_types.find(scratch);
@@ -309,7 +327,8 @@ class Lookup {
             target=absent;
             return;
         }
-        graph.edges.push_back({caller,receiver,{site.line,site.column,String(value),"uses"}});
+        if (!separate)
+            graph.edges.push_back({caller,receiver,{site.line,site.column,String(value),"uses"}});
     }
 
 public:
@@ -317,7 +336,7 @@ public:
 
     // Short tokens include tactics and prelude names. Only keep them on
     // positive evidence or a real conflict, never as speculative misses.
-    void bind(View path,View key,Id caller,Site site,Graph& graph) {
+    void bind(View path,View key,Id caller,Site site,Id arguments,Graph& graph) {
         if (key.starts_with(environment)) { context(path,key.substr(environment.size())); return; }
         if (key.starts_with("lean:local:")) {
             key.remove_prefix(sizeof("lean:local:")-1);
@@ -329,7 +348,15 @@ public:
         }
         target=absent;
         collision=false;
-        if (key.starts_with(blueprint)) match(scratch.assign(key.substr(blueprint.size())),true);
+        if (key.starts_with("lean:project:")) {
+            member(caller,site,key.substr(sizeof("lean:project:")-1),arguments,graph);
+            if (target==absent || collision) return;
+        } else if (key.starts_with("lean:typed:") || key.starts_with("lean:witness:")) {
+            bool report=key.starts_with("lean:witness:");
+            auto length=report ? sizeof("lean:witness:")-1 : sizeof("lean:typed:")-1;
+            typed_member(key.substr(length),site.name);
+            if (!report && (target==absent || collision)) return;
+        } else if (key.starts_with(blueprint)) match(scratch.assign(key.substr(blueprint.size())),true);
         else if (key=="lean:tactic" || key=="lean:syntax-use") {
             // Reserved tactic keywords can precede the first scope record.
             if (source==absent) source=index.consumer(path);
@@ -339,7 +366,7 @@ public:
             }
         } else resolve(site.name);
         if ((key=="lean:use" || key=="lean:dot") && target==absent && !collision)
-            member(caller,site,graph);
+            member(caller,site,{},0,graph);
         if (key=="lean:dot" && (collision || target==absent)) return;
         if (collision) site.reason="ambiguous";
         else if (target!=absent) {
