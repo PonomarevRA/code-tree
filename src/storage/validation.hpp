@@ -2,15 +2,30 @@
 #include "storage/catalog.hpp"
 #include <exception>
 #include <thread>
+#include <utility>
 #include <system_error>
 
 namespace ct::storage {
+// Validation never requests cancellation. Join even if the enclosing check
+// throws during construction, before its error slots or mapped inputs expire.
+class ValidationWorker {
+    std::thread thread;
+public:
+    // Each lane starts at most once. Let the caller handle thread quotas.
+    template<class Task> void start(Task task) {
+        thread=std::thread(std::move(task));
+    }
+    // Explicit waits publish results. The destructor covers exceptional exits.
+    void join() { if (thread.joinable()) thread.join(); }
+    ~ValidationWorker() { join(); }
+};
+
 // Verify independent leaf ranges in parallel with the graph and secondary
 // indexes. All lanes join before input. Each owns a distinct error slot.
 class PageCheck {
     static constexpr size_t limit=3;
     std::array<std::exception_ptr,limit> errors{};
-    std::array<std::jthread,limit> workers;
+    std::array<ValidationWorker,limit> workers;
 
     // Each worker walks a disjoint set of pages. Restart at a checked
     // offset and require the exact frame count, padding and trailing bound.
@@ -45,7 +60,7 @@ public:
         size_t lanes=std::min({limit,spool.pages.size(),spool.records.size()/minimum});
         for (size_t lane=0;lane<lanes;++lane) {
             try {
-                workers[lane]=std::jthread([this,&spool,lane,lanes] {
+                workers[lane].start([this,&spool,lane,lanes] {
                     try { verify(spool,lane,lanes); }
                     catch (...) { errors[lane]=std::current_exception(); }
                 });
@@ -57,8 +72,7 @@ public:
 
     // Keep error storage alive until all writers have stopped.
     void finish() {
-        for (auto& worker:workers)
-            if (worker.joinable()) worker.join();
+        for (auto& worker:workers) worker.join();
         for (auto& error:errors)
             if (error) std::rethrow_exception(error);
     }
@@ -84,14 +98,14 @@ inline uint64_t graph_digest(codec::Range graph) {
 class GraphCheck {
     uint64_t result=0;
     std::exception_ptr failure;
-    std::jthread worker;
+    ValidationWorker worker;
 public:
     explicit GraphCheck(codec::Range graph) {
         // Below this threshold dispatch can cost more than the entire pass.
         constexpr size_t minimum=256u<<10;
         if (graph.size()>=minimum) {
             try {
-                worker=std::jthread([this,graph]{
+                worker.start([this,graph]{
                     try { result=graph_digest(graph); }
                     catch (...) { failure=std::current_exception(); }
                 });
@@ -105,7 +119,7 @@ public:
     GraphCheck(const GraphCheck&)=delete;
     GraphCheck& operator=(const GraphCheck&)=delete;
     uint64_t value() {
-        if (worker.joinable()) worker.join();
+        worker.join();
         if (failure) std::rethrow_exception(failure);
         return result;
     }

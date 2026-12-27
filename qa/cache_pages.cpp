@@ -1,6 +1,7 @@
 // Exercise mmap reads, admission pressure and exact single-frame decoding.
 #include "archive/format.hpp"
 #include "graph/format.hpp"
+#include "storage/validation.hpp"
 #include <iostream>
 
 namespace {
@@ -9,6 +10,22 @@ constexpr auto page=archive::maxChunk;
 
 void require(bool ok,const char* what) {
     if (!ok) throw std::runtime_error(what);
+}
+
+// Unwinding before the explicit wait must still join all started lanes.
+void validation_lifetime() {
+    int result=0;
+    try {
+        storage::ValidationWorker worker;
+        worker.start([&result] { result=1; });
+        throw std::runtime_error("interrupted validation");
+    } catch (const std::runtime_error&) {
+        require(result==1,"validation outlived its inputs");
+    }
+    storage::ValidationWorker worker;
+    worker.start([&result] { result=2; });
+    worker.join();
+    require(result==2,"validation result unavailable after join");
 }
 
 // Fill distinct compressible pages. A large scan must not evict or promote
@@ -89,6 +106,7 @@ int main() {
         ct::archive::Stage temp(ct::fs::temp_directory_path()/"cache-pages");
         scans(temp.ready());
         malformed();
+        validation_lifetime();
     } catch (const std::exception& e) {
         std::cerr<<e.what()<<'\n';
         return 1;
