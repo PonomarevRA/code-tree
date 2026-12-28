@@ -1,5 +1,6 @@
 #include "languages/registry.hpp"
 #include "source_encoding.hpp"
+#include "input_summary.hpp"
 #include "v_source.hpp"
 #include "pipeline/scan_pool.hpp"
 #include "profile_store.hpp"
@@ -238,6 +239,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
             // No partial facts or project settings from a rejected file reach the workers.
             if (!options.onNonText || !options.previous.empty() || item.remove)
                 throw std::invalid_argument(quote(path)+": "+error.what());
+            if (options.inputs) options.inputs->reject(path,error.what());
             options.onNonText(path,error.what());
             continue;
         }
@@ -253,6 +255,12 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
         auto old=files.find(path);
         if (!options.semantic && !project_provider(path).empty() && extra_provider(path).empty())
             throw std::invalid_argument("project input requires --semantic");
+        // A skipped input has no unit to invalidate. Its deletion changes only
+        // the sidecar. Unknown deletions and duplicate frames remain invalid.
+        if (options.inputs && !options.previous.empty() && old==files.end()) {
+            bool skipped=options.inputs->forget(path);
+            if (item.remove && skipped && item.file.text.empty()) continue;
+        }
         if (item.remove) {
             if (old==files.end() || !item.file.text.empty()) throw std::invalid_argument("unknown deletion");
             if (old->second.lazy) hydrate(path,old->second,spool,options.semantic);
@@ -344,6 +352,8 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
             if (unit.lazy) hydrate(path,unit,spool,options.semantic);
     }
     if (options.semantic && (!changed.empty() || projects_changed)) {
+        const bool isolated=narrowed && changed.contains("es") &&
+                            consumers::independent_typescript(files,spool,options,touched);
         for (auto& [path,unit]:files) {
             if (!project_provider(path).empty()) {
                 if (!spool.relative || projects_changed || spool.context.affected(path,touched))
@@ -357,7 +367,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
             // An assembly identity can alter candidates in another project.
             // Rebind C# from cached facts after project ownership changes.
             if (csharp_projects_changed && group=="native-csharp") unit.dirty=true;
-            if ((group=="native-java" || group=="es" || group=="cc") && changed.contains(group))
+            if ((group=="native-java" || (group=="es" && !isolated) || group=="cc") && changed.contains(group))
                 unit.dirty=true;
         }
     }

@@ -18,6 +18,7 @@ struct Syntax {
     virtual void augment(const File& file,std::vector<Node>& nodes)=0;
 };
 
+class InputSummary;
 class NativeTokenCache;
 class Languages;
 struct Options {
@@ -35,6 +36,7 @@ struct Options {
     const Languages* languages=nullptr; // Borrowed for this ingest only.
     // Initial directory scans may report and omit unreadable text before registration.
     void (*onNonText)(Text path,Text reason)=nullptr;
+    InputSummary* inputs=nullptr; // Caller owns this transaction's optional CLI inventory.
 };
 struct Activity {
     WriteStats graph,index,symbols,bindings,profile;

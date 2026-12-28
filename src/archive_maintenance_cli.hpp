@@ -1,5 +1,6 @@
 #pragma once
 #include "archive/vacuum.hpp"
+#include "input_summary.hpp"
 #include <sstream>
 #include <iostream>
 
@@ -69,13 +70,28 @@ struct MaintenanceFlags {
     }
 };
 
+// A successful rewrite replaces the inode even though its logical inputs are unchanged.
+inline ArchiveVacuum vacuum_with_inputs(archive::VacuumJob& job) {
+    auto inputs=InputSummary::load(job.path,job.root.generation);
+    auto reservation=inputs.reserve_update(job.path);
+    auto result=job.run();
+    if (result.compacted) inputs.save(job.path,result.generation);
+    return result;
+}
+
+// Pin one generation before loading the companion, including automatic maintenance.
+inline ArchiveVacuum vacuum_with_inputs(const fs::path& path,VacuumMode mode,uint64_t expected=0) {
+    archive::VacuumJob job(path,mode,expected);
+    return vacuum_with_inputs(job);
+}
+
 // The newline terminates the status record. A partial write or process death
 // cannot be mistaken for a successful publication by a polling client.
 inline int vacuum_status(archive::VacuumJob& job,const MaintenanceFlags& flags,archive::Handle& file) {
     ArchiveVacuum result;
     try {
         if (setsid()<0) archive::fail("detach vacuum worker");
-        result=job.run();
+        result=vacuum_with_inputs(job);
     } catch (const std::exception& error) {
         file.write(0,R"({"state":"failed","error":)"+quote(error.what())+"}\n");
         return 1;
@@ -132,7 +148,7 @@ inline void maintenance(const std::vector<Text>& args) {
         archive::VacuumJob job(args[file],mode);
         return background_vacuum(job,flags,args.back());
     }
-    report_vacuum(archive_vacuum(args[file],mode),flags.verbose,flags.analyze);
+    report_vacuum(vacuum_with_inputs(args[file],mode),flags.verbose,flags.analyze);
     std::cout << '\n';
 }
 }

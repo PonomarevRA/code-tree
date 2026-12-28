@@ -12,9 +12,11 @@ from stream import frames, invoke
 
 
 def snapshot(folder, binary):
-    """Use a real graph and index. The docs slot carries opaque storage fixtures."""
+    """
+    Use an unindexed graph so standalone documentation can carry opaque test data.
+    """
     base = folder / 'snapshot'
-    invoke(binary, 'stream', base, '--index',
+    invoke(binary, 'stream', base,
            data=b''.join(frames({'a.py': 'def run(): return 1'})))
     return base
 

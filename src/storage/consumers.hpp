@@ -1,6 +1,8 @@
 #pragma once
 #include "fact_store.hpp"
+#include "objects_facts.hpp"
 #include <bitset>
+#include <cstdlib>
 #include <unordered_set>
 
 namespace ct::storage::consumers {
@@ -36,6 +38,55 @@ inline bool candidate(Text tags,const std::bitset<65536>& wanted) {
         tags.remove_prefix(sizeof(value));
     }
     return false;
+}
+
+// Prove that none of the lexical, typed or module passes can emit a site.
+// In particular an unresolved property access can be absent from the old
+// graph. Check the whole access stream, including previously silent sites.
+inline bool independent_functions(const Facts& facts,Keys& names) {
+    if (facts.errors || !facts.references.empty() || !facts.modules.empty() ||
+        !facts.hardware.empty() || facts.objects.empty()) return false;
+    Reader typed{facts.objects};
+    Reader declarations{typed.text()};
+    if (!typed.empty()) return false;
+    while (!declarations.empty()) {
+        auto d=objects::Declaration::load(declarations);
+        if (d.flags!=objects::method || !d.key.empty()) return false;
+    }
+    for (const auto& node:facts.nodes) {
+        if (node.kind=="module") continue;
+        if (node.kind!="function" || !names.insert(node.name).second) return false;
+    }
+    return true;
+}
+
+// Experimental zero-consumer case. Admit a single replacement in a closed
+// set of native TS files. A failed proof leaves all dirty marks intact, and
+// the normal family pass can reuse any records decoded for the proof.
+inline bool independent_typescript(Files& files,Spool& spool,const Options& options,const Keys& touched) {
+    const char* enabled=std::getenv("CT_EXPERIMENTAL_TS_REBIND");
+    if (!enabled || Text(enabled)!="1" || touched.size()!=1 || options.languages ||
+        options.syntax || options.structure || options.infer) return false;
+    auto edit=files.find(*touched.begin());
+    if (edit==files.end() || !edit->second.priorFacts.size) return false;
+    for (const auto& [path,unit]:files) {
+        if (provider(path)!="native-typescript" || unit.errors || unit.config || unit.tagBytes())
+            return false;
+    }
+    // A repeated name across the two versions of the same unit is fine.
+    // Check the union against each untouched unit, without copying the set.
+    Keys names,prior;
+    const auto& replacement=edit->second;
+    if (!independent_functions(unpack(edit->first,spool.load(replacement.priorFacts)),prior) ||
+        !independent_functions(unpack(edit->first,spool.load(replacement.slice)),names)) return false;
+    names.merge(prior);
+    for (auto& [path,unit]:files) {
+        if (path==edit->first) continue;
+        if (unit.dirty) return false;
+        auto packed=unit.lazy ? hydrate(path,unit,spool,true) : spool.load(unit.slice);
+        if (!independent_functions(unpack(path,packed),names)) return false;
+    }
+    return true;
 }
 
 // Follow a small transitive frontier. Broad, deep or non-segmented updates return

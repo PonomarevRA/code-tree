@@ -1,10 +1,12 @@
 # Code Tree
 
-[Скачать 0.1.1](https://github.com/PonomarevRA/code-tree/releases/tag/v0.1.1) · CTI021 · C ABI 1. Перед обновлением старых индексов пересоберите их из исходников. [Переход на новую версию](docs/first-release.md).
+[Скачать 0.1.2](https://github.com/PonomarevRA/code-tree/releases/tag/v0.1.2) · CTI021 · C ABI 1. Перед обновлением старых индексов пересоберите их из исходников. [Переход на новую версию](docs/first-release.md).
 
 **Code Tree строит локальный граф вызовов и зависимостей по исходному коду.** Через CLI на C++20 и C API можно найти вызывающий код, проследить путь и увидеть, какие символы затрагивает изменение. Нативный анализ читает каталог или поток файлов без модели, сервера базы данных и запуска сборки проекта.
 
 [English](README.md) · [Первый запуск](#первый-запуск) · [Режимы](#выбор-режима) · [Поддержка языков](#поддержка-языков) · [Примеры графов](docs/gallery/README.ru.md) · [Atlas и MCP](#code-atlas-и-mcp) · [C API](include/code_tree.h) · [Цитирование](CITATION.cff) · [MIT](LICENSE)
+
+Для проверки пропусков вызовите `code-tree input-summary SNAPSHOT`. В `search` и `path` задайте `--max-bytes` и `--max-sites`, затем передайте полученный `nextCursor` в `--cursor`.
 
 ## Какая перегрузка вызывается?
 
@@ -121,6 +123,6 @@ make sdk test-sdk      # переносимый SDK и примеры на C
 
 ## Как сослаться на проект
 
-PonomarevRA (2026). *Code Tree: Incremental code graphs for multilingual static analysis* (0.1.1) [Программное обеспечение]. [GitHub](https://github.com/PonomarevRA/code-tree).
+PonomarevRA (2026). *Code Tree: Incremental code graphs for multilingual static analysis* (0.1.2) [Программное обеспечение]. [GitHub](https://github.com/PonomarevRA/code-tree).
 
 Используйте [CITATION.cff](CITATION.cff) или [BibTeX](docs/wiki/Evaluation-RU.md#bibtex). Укажите коммит и параметры анализа. Особенно полезны [небольшие воспроизводимые примеры](CONTRIBUTING.md) пропущенных и ошибочных связей.

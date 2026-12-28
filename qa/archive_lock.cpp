@@ -1,6 +1,7 @@
 // Deterministically interleave archive writers around the preflight boundary.
 // The Python harness supplies disposable copies of a verified generation.
 #include "archive/publication.hpp"
+#include <chrono>
 #include <iostream>
 
 namespace {
@@ -95,10 +96,44 @@ void check_conflicts(const fs::path& original) {
     });
     require(archive_verify(replaced).generation==1,"replacement was lost");
 }
+
+// In this isolated helper, the only other thread opens the destination
+// after preflight. POSIX open and dup both use the lowest free descriptor.
+// Holding LOCK_EX keeps that descriptor open until the rename is complete.
+void replace_input(const fs::path& path,const fs::path& folder,const fs::path& replacement) {
+    using namespace std::chrono_literals;
+    std::future<ArchiveStats> writer;
+    {
+        Handle guard(path,O_RDONLY);
+        guard.lock(LOCK_EX);
+        auto target=guard.require_path(path);
+        int probe=dup(guard.fd);
+        if (probe<0) fail("reserve descriptor");
+        close(probe);
+        writer=std::async(std::launch::async,[&]{ return archive_pack(folder,path,1); });
+        const auto deadline=std::chrono::steady_clock::now()+5s;
+        struct stat opened{};
+        while (fstat(probe,&opened) || opened.st_dev!=target.st_dev || opened.st_ino!=target.st_ino) {
+            require(std::chrono::steady_clock::now()<deadline,"writer did not reach the archive lock");
+            if (writer.wait_for(1ms)==std::future_status::ready) {
+                (void)writer.get();
+                throw std::runtime_error("writer bypassed archive lock");
+            }
+        }
+        fs::rename(folder,folder.string()+".old");
+        fs::rename(replacement,folder);
+    }
+    auto result=writer.get();
+    require(!result.written && result.generation==1,"reopened input after validation");
+}
 }
 
 int main(int argc,char** argv) {
     try {
+        if (argc==4) {
+            replace_input(argv[1],argv[2],argv[3]);
+            return 0;
+        }
         require(argc==2,"expected test archive");
         check_lock(argv[1]);
         check_conflicts(argv[1]);

@@ -44,15 +44,17 @@ code-tree archive-update ARCHIVE [--plugin LIB ...] [--grammar .suffix=FILE ...]
 code-tree archive-read ARCHIVE ARTIFACT OFFSET LENGTH
 code-tree archive-compact ARCHIVE NEW_ARCHIVE [--background]
 code-tree stats|verify|export SNAPSHOT
+code-tree input-summary SNAPSHOT
 code-tree redundancy SNAPSHOT [--limit N] [--budget N]
 code-tree motifs SNAPSHOT [--depth 2..8] [--limit N] [--budget N]
 code-tree proof-slice SNAPSHOT [[--] KEY] [--limit N] [--budget N]
 code-tree node|stable SNAPSHOT ID
-code-tree symbol|search|callers|callees|tree SNAPSHOT KEY [--limit N]
+code-tree symbol|callers|callees|tree SNAPSHOT KEY [--limit N]
+code-tree search SNAPSHOT KEY [--limit N] [--max-bytes N] [--max-sites N] [--cursor TOKEN]
 code-tree changed-files BEFORE AFTER
 code-tree impact SNAPSHOT (--file PATH ... | --node ID ...) [--budget N]
 code-tree trace SNAPSHOT --source ROOT --at FILE:LINE:COLUMN [--at ...] [--direction backward|forward|both] [--budget N]
-code-tree path SNAPSHOT FROM TO [--depth N] [--direction forward|reverse|both] [--budget N]
+code-tree path SNAPSHOT FROM TO [--depth N] [--direction forward|reverse|both] [--budget N] [--max-bytes N] [--max-sites N] [--cursor TOKEN]
 )";
 
 // Parse strict decimal integers instead of accepting prefixes or negative limits.
@@ -65,9 +67,35 @@ size_t positive(Text value,size_t limit=10000) {
     return n;
 }
 
+// Parse the shared page controls exactly once. Leave command-specific
+// options for their caller and reject duplicate or empty values there.
+bool page_option(QueryPage& page,Text key,Text value) {
+    if (key=="--max-bytes" && page.maxBytes==SIZE_MAX) page.maxBytes=positive(value,UINT32_MAX);
+    else if (key=="--max-sites" && page.maxSites==SIZE_MAX) page.maxSites=positive(value,UINT32_MAX);
+    else if (key=="--cursor" && page.cursor.empty() && !value.empty()) page.cursor=value;
+    else return false;
+    return true;
+}
+
+// Preserve the streaming search response unless the caller opts into pages.
+void search_request(const std::vector<Text>& args) {
+    if (args.size()<3) throw std::invalid_argument("expected search KEY");
+    QueryPage page;
+    size_t limit=0;
+    for (size_t i=3;i<args.size();i+=2) {
+        if (i+1==args.size()) throw std::invalid_argument("missing search option value");
+        if (args[i]=="--limit" && !limit) limit=positive(args[i+1]);
+        else if (!page_option(page,args[i],args[i+1])) throw std::invalid_argument("invalid search option");
+    }
+    if (!limit) limit=20;
+    Snapshot graph(args[1]);
+    if (page.enabled()) search_page(graph,args[2],limit,page,std::cout);
+    else query(graph,"search",args[2],"",limit,std::cout);
+}
+
 // Parse an optional depth in edges, a global edge budget and the traversal
 // direction. Reject repeated options so argument order cannot mask an error.
-PathRequest path_request(const std::vector<Text>& args) {
+PathRequest path_request(const std::vector<Text>& args,QueryPage& page) {
     if (args.size()<4) throw std::invalid_argument("expected FROM TO");
     PathRequest request;
     bool depth=false,budget=false,direction=false;
@@ -86,7 +114,7 @@ PathRequest path_request(const std::vector<Text>& args) {
             else if (value=="both") request.direction=PathDirection::both;
             else if (value!="forward") throw std::invalid_argument("invalid path direction");
             direction=true;
-        } else throw std::invalid_argument("invalid path option");
+        } else if (!page_option(page,args[i],value)) throw std::invalid_argument("invalid path option");
     }
     return request;
 }
@@ -241,6 +269,11 @@ void execute(const std::vector<Text>& a) {
     if (cmd=="pack" || cmd=="unpack" || cmd=="archive-verify" ||
         cmd=="archive-space" || cmd=="archive-vacuum" ||
         cmd=="archive-read" || cmd=="archive-compact") return cli::archive_command(a);
+    if (cmd=="input-summary" && a.size()==2) {
+        if (!fs::exists(a[1])) throw std::invalid_argument("missing snapshot");
+        std::cout << InputSummary::load(a[1]).json() << '\n';
+        return;
+    }
     if (cmd=="changed-files") return changed(a);
     if (cmd=="trace") return trace_values(a);
     // Read commands accept the same snapshot path in either storage form.
@@ -314,15 +347,20 @@ void execute(const std::vector<Text>& a) {
             else throw std::invalid_argument("expected --skip-nontext (build only), --plugin LIB, --jobs N, --segmented, --index, --docs, --incremental, --semantic, --structure, --infer, --archive, --probabilistic or --define SYMBOL");
         }
         fs::path folder=a[start-1];
+        auto inputs=cmd=="update" ? InputSummary::load(options.previous) : InputSummary{};
+        options.inputs=&inputs;
         if (archive) {
             if (fs::exists(folder) || fs::is_symlink(folder)) throw std::invalid_argument("archive already exists");
             ArchiveSession stage(nullptr,folder);
             options.index=true;
             if (cmd=="build") directory(a[1],stage.next(),options);
             else stream(std::cin,stage.next(),options);
-            return cli::report(stage.publish(folder));
+            auto published=stage.publish(folder);
+            inputs.save(folder,published.generation);
+            return cli::report(published);
         }
         auto stats=cmd=="build" ? directory(a[1],folder,options) : stream(std::cin,folder,options);
+        inputs.save(folder);
         if (cmd=="update")
             std::cout << R"({"parsed":)" << stats.parsed << R"(,"rebound":)" << stats.bound
                       << R"(,"reused":)" << stats.reused << R"(,"deleted":)" << stats.deleted
@@ -350,10 +388,15 @@ void execute(const std::vector<Text>& a) {
     size_t limit=20;
     if (cmd=="stats" || cmd=="export" || cmd=="verify") {
         if (a.size()!=2) throw std::invalid_argument("expected a snapshot");
+    } else if (cmd=="search") {
+        return search_request(a);
     } else if (cmd=="path") {
-        auto request=path_request(a);
+        QueryPage page;
+        auto request=path_request(a,page);
         Snapshot graph(a[1]);
-        auto result=shortest_path(graph,graph.find(a[2]),graph.find(a[3]),request);
+        auto start=graph.find(a[2]),goal=graph.find(a[3]);
+        if (page.enabled()) return path_page(graph,start,goal,request,page,std::cout);
+        auto result=shortest_path(graph,start,goal,request);
         write_path(graph,result,std::cout);
         std::cout << '\n';
         return;

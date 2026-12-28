@@ -104,11 +104,12 @@ ArchiveStats archive_compact(const ArchiveView& view,const fs::path& target);
 ArchiveStats archive_compact(const fs::path& source,const fs::path& target);
 std::future<ArchiveStats> archive_compact_async(const fs::path& source,const fs::path& target);
 
-// Exclusively publish generation 1. A concurrent creator cannot be overwritten.
+// Check the graph and exact index membership before staging generation 1.
+// An unindexed graph may carry standalone docs. Never overwrite another creator.
 ArchiveStats archive_create(const fs::path& folder,const fs::path& archive);
 
-// Publish changed chunks under an exclusive lock. A nonzero expected
-// generation requires the archive to exist and still match that generation.
+// Validate and pin the same input set as archive_create before opening a writer.
+// A nonzero expected generation requires an existing matching archive.
 ArchiveStats archive_pack(const fs::path& folder,const fs::path& archive,uint64_t expected=0);
 
 // Verify all live references and checksums before publishing a new directory.

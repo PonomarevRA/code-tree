@@ -171,6 +171,18 @@ class Archive(unittest.TestCase):
         invoke(CLI, 'unpack', self.archive, restored, fail=True)
         self.assertEqual(marker.read_text(), 'unchanged')
 
+    def assert_pack_rejected(self, folder):
+        """
+        Reject an inconsistent folder before creating a destination directory
+        or writing any byte of the live archive.
+        """
+        fresh = self.root / 'new' / 'invalid.cta'
+        original = self.archive.read_bytes()
+        invoke(CLI, 'pack', folder, fresh, fail=True)
+        self.assertFalse(fresh.parent.exists())
+        invoke(CLI, 'pack', folder, self.archive, fail=True)
+        self.assertEqual(self.archive.read_bytes(), original)
+
     def test_mixed_index_rejected_before_publication(self):
         """
         Refuse foreign index artifacts on create and repack, leaving the old
@@ -182,7 +194,6 @@ class Archive(unittest.TestCase):
         initial = invoke(CLI, 'pack', self.base, self.archive)
         original = self.archive.read_bytes()
         expected = invoke(CLI, 'export', self.base)
-        fresh = self.root / 'new.cta'
         for name in ('facts.cti', 'symbols.cts', 'bindings.ctb', 'docs.ndjson'):
             with self.subTest(artifact=name):
                 path = self.base / name
@@ -191,9 +202,7 @@ class Archive(unittest.TestCase):
                 self.assertNotEqual(saved, foreign)
                 path.write_bytes(foreign)
                 try:
-                    invoke(CLI, 'pack', self.base, fresh, fail=True)
-                    self.assertFalse(fresh.exists())
-                    invoke(CLI, 'pack', self.base, self.archive, fail=True)
+                    self.assert_pack_rejected(self.base)
                 finally:
                     path.write_bytes(saved)
                 self.assertEqual(self.archive.read_bytes(), original)
@@ -204,16 +213,63 @@ class Archive(unittest.TestCase):
         replaced = invoke(CLI, 'pack', other, self.archive)
         self.check_restore(other, 'valid', replaced['generation'])
 
+    def test_undeclared_index_files(self):
+        """
+        Reject even valid sidecars that the source index does not declare.
+        A failed replacement must leave the previous index usable for updates.
+        """
+        self.build(self.base, {'x.py': 'def bravo():\n    """Other."""\n    return 2'}, '--docs')
+        initial = invoke(CLI, 'pack', self.base, self.archive)
+        original = self.archive.read_bytes()
+        source = b''.join(frames({'x.py': 'def alpha(): return 1'}))
+        cases = [
+            ((), ('symbols.cts', 'bindings.ctb')),
+            (('--index',), ('symbols.cts', 'bindings.ctb', 'docs.ndjson')),
+            (('--incremental',), ('docs.ndjson',)),
+            (('--incremental', '--segmented'), ('docs.ndjson',)),
+        ]
+        for i, (flags, extras) in enumerate(cases):
+            folder = self.root / f'candidate-{i}'
+            invoke(CLI, 'stream', folder, '--semantic', *flags, data=source)
+            for name in extras:
+                with self.subTest(flags=flags, extra=name):
+                    path = folder / name
+                    self.assertFalse(path.exists())
+                    path.write_bytes((self.base / name).read_bytes())
+                    try:
+                        self.assert_pack_rejected(folder)
+                    finally:
+                        path.unlink()
+        update = invoke(CLI, 'archive-update', self.archive, data=b''.join(frames({})))
+        self.assertEqual((update['generation'], update['written']), (initial['generation'], 0))
+        self.assertEqual(self.archive.read_bytes(), original)
+
+    def test_missing_index_files(self):
+        """
+        Removing any declared component must fail before creating or replacing a target.
+        """
+        self.build(self.base, {'x.py': 'def alpha(): return 1'}, '--docs')
+        invoke(CLI, 'pack', self.base, self.archive)
+        for name in ('facts.cti', 'symbols.cts', 'bindings.ctb', 'docs.ndjson'):
+            with self.subTest(missing=name):
+                path = self.base / name
+                backup = path.rename(self.root / name)
+                try:
+                    self.assert_pack_rejected(self.base)
+                finally:
+                    backup.rename(path)
+
     def test_graph_only_pack(self):
         """
         A graph without an index remains readable across creation and replacement.
         """
-        for generation, name in enumerate(('alpha', 'bravo'), 1):
+        for generation, name in enumerate(('alpha', 'bravo', 'charlie'), 1):
             folder = self.root / name
-            source = {'x.py': f'def {name}(): pass'}
-            invoke(CLI, 'stream', folder, data=b''.join(frames(source)))
+            source = {'x.py': f'def {name}():\n    """A comment."""\n    pass'}
+            flags = ('--docs',) if generation == 2 else ()
+            invoke(CLI, 'stream', folder, *flags, data=b''.join(frames(source)))
             result = invoke(CLI, 'pack', folder, self.archive)
-            self.assertEqual((result['generation'], result['files']), (generation, 1))
+            self.assertEqual((result['generation'], result['files']), (generation, 1 + len(flags)))
             self.check_restore(folder, f'restored-{name}', generation)
 
     def test_repack(self):

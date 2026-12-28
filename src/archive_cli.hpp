@@ -56,7 +56,7 @@ inline void range(const ArchiveView& view,Text name,size_t offset,size_t length)
 
 // This command runs before worker threads start. Pin the generation before
 // returning a PID. Empty status means pending or interrupted, never success.
-inline void background(const ArchiveView& view,const fs::path& target) {
+inline void background(const ArchiveView& view,const fs::path& target,const InputSummary& inputs) {
     if (fs::exists(fs::symlink_status(target))) throw std::invalid_argument("compact destination exists");
     auto status=target.string()+".status";
     int fd=::open(status.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
@@ -79,7 +79,8 @@ inline void background(const ArchiveView& view,const fs::path& target) {
         if (stream!=fd) close(stream);
     bool success=false;
     try {
-        archive_compact(view,target);
+        auto published=archive_compact(view,target);
+        inputs.save(target,published.generation);
         success=true;
     } catch (...) {}
     Text state=success ? "completed\n" : "failed\n";
@@ -96,8 +97,13 @@ inline ArchiveStats apply_update(const fs::path& path,const Languages* languages
     Options options;
     options.previous=path;
     options.languages=languages;
+    auto inputs=InputSummary::load(path,view.stats().generation);
+    options.inputs=&inputs;
     stream(std::cin,session.next(),options);
-    return session.publish(path);
+    auto reservation=inputs.reserve_update(path);
+    auto published=session.publish(path);
+    inputs.save(path,published.generation,reservation && !published.written);
+    return published;
 }
 
 // An update reads the pinned base and publishes the overlay only if the
@@ -107,11 +113,13 @@ inline void archive_command(const std::vector<Text>& args,const Languages* langu
     fs::path path=args[1];
     if (cmd=="archive-read" && args.size()==5)
         return range(ArchiveView(path,cache_limit()),args[2],byte_count(args[3]),byte_count(args[4]));
-    if (cmd=="archive-compact" && args.size()==4 && args[3]=="--background")
-        return background(ArchiveView(path,cache_limit()),args[2]);
+    if (cmd=="archive-compact" && args.size()==4 && args[3]=="--background") {
+        ArchiveView view(path,cache_limit());
+        return background(view,args[2],InputSummary::load(path,view.stats().generation));
+    }
     if (cmd=="archive-space" && args.size()==2) return report_space(archive_space(path));
     if (cmd=="archive-vacuum" && (args.size()==2 || (args.size()==3 && args[2]=="--auto"))) {
-        report_vacuum(archive_vacuum(path,args.size()==3?VacuumMode::automatic:VacuumMode::manual));
+        report_vacuum(vacuum_with_inputs(path,args.size()==3?VacuumMode::automatic:VacuumMode::manual));
         std::cout << '\n';
         return;
     }
@@ -119,17 +127,33 @@ inline void archive_command(const std::vector<Text>& args,const Languages* langu
     bool automatic=cmd=="archive-update" && args.size()==3 && args[2]=="--autovacuum";
     bool single=cmd=="archive-verify" || cmd=="archive-update";
     if ((!automatic && args.size()!=(single?2u:3u)) || cmd=="archive-read") throw std::invalid_argument("invalid archive arguments");
-    if (cmd=="pack") return report(archive_pack(path,args[2]));
-    if (cmd=="unpack") return report(archive_unpack(path,args[2]),true);
+    if (cmd=="pack") {
+        auto inputs=InputSummary::load(path);
+        auto reservation=InputSummary::reserve_pack(args[2]);
+        auto published=archive_pack(path,args[2]);
+        inputs.save(args[2],published.generation,reservation && !published.written);
+        return report(published);
+    }
+    if (cmd=="unpack") {
+        auto published=archive_unpack(path,args[2]);
+        InputSummary::load(path,published.generation).save(args[2]);
+        return report(published,true);
+    }
     if (cmd=="archive-verify") return report(archive_verify(path));
-    if (cmd=="archive-compact") return report(archive_compact(ArchiveView(path,cache_limit()),args[2]));
+    if (cmd=="archive-compact") {
+        ArchiveView view(path,cache_limit());
+        auto inputs=InputSummary::load(path,view.stats().generation);
+        auto published=archive_compact(view,args[2]);
+        inputs.save(args[2],published.generation);
+        return report(published);
+    }
     auto update=apply_update(path,languages);
     if (!automatic) return report(update);
     // A failed maintenance pass must not cause the client to replay a
     // successfully committed stream, especially one containing deletions.
     ArchiveVacuum vacuum;
     try {
-        vacuum=archive_vacuum(path,VacuumMode::automatic,update.generation);
+        vacuum=vacuum_with_inputs(path,VacuumMode::automatic,update.generation);
     } catch (const std::exception& error) {
         return report(update,false,nullptr,error.what());
     }

@@ -13,7 +13,7 @@ from stream import frames, invoke
 
 FLAGS = ('--incremental', '--semantic', '--segmented', '--docs', '--probabilistic', '--structure=loops')
 SOURCE = b''.join(frames({'main.cpp': 'void f(){} void g(){ f(); }'}))
-VERSION = {'version': '0.1.1', 'abi': 1, 'index': 'CTI021'}
+VERSION = {'version': '0.1.2', 'abi': 1, 'index': 'CTI021'}
 
 
 class Release(unittest.TestCase):
@@ -82,6 +82,10 @@ class Release(unittest.TestCase):
         invoke(OPTIONS.before, 'stream', archive, '--archive', *FLAGS, data=SOURCE)
         files = [archive, *old.iterdir()]
         original = {p: p.read_bytes() for p in files}
+        if invoke(OPTIONS.before, '--version').get('index') == VERSION['index']:
+            self.check_compatible_release(old, archive)
+            self.assertEqual({p: p.read_bytes() for p in files}, original)
+            return
         for path in (old, archive):
             self.assertTrue(invoke(OPTIONS.before, 'verify', path)['verified'])
             for command in ('stats', 'verify', 'export'):
@@ -94,6 +98,63 @@ class Release(unittest.TestCase):
         self.reject('archive-update', archive)
         self.assertEqual({p: p.read_bytes() for p in files}, original)
         self.assertEqual(invoke(OPTIONS.before, 'export', old), invoke(CLI, 'export', self.base))
+
+    def check_compatible_release(self, old, archive):
+        """Read both previous formats and compare incremental updates with a clean build."""
+        expected = invoke(CLI, 'export', self.base)
+        for path in (old, archive):
+            self.assertTrue(invoke(OPTIONS.before, 'verify', path)['verified'])
+            self.assertTrue(invoke(CLI, 'verify', path)['verified'])
+            self.assertEqual(invoke(CLI, 'export', path), expected)
+            self.assertEqual(invoke(OPTIONS.before, 'export', path), expected)
+
+        updated_archive = self.root / 'updated.cta'
+        updated_archive.write_bytes(archive.read_bytes())
+        data = b''.join(frames({'main.cpp': 'void f(){} void other(){ f(); }'}))
+        clean = self.root / 'clean'
+        invoke(CLI, 'stream', clean, *FLAGS, data=data)
+        updated = invoke(CLI, 'export', clean)
+        self.assertNotEqual(updated, expected)
+        invoke(CLI, 'update', old, self.dest, data=data)
+        invoke(CLI, 'archive-update', updated_archive, data=data)
+        for path in (self.dest, updated_archive):
+            self.assertTrue(invoke(CLI, 'verify', path)['verified'])
+            self.assertEqual(invoke(CLI, 'export', path), updated)
+
+    def test_restored_snapshot_readers(self):
+        """
+        Check CLI lookup and the public C ABI after each supported index layout
+        replaces the previous one, including a return to graph-only distribution.
+        """
+        if not OPTIONS.library:
+            self.skipTest('supply --library for the ABI replay')
+        import c_api
+        api = c_api.load(OPTIONS.library)
+        data = b''.join(frames({'x.py': 'def alpha():\n    """Example."""\n    return 1'}))
+        archive = self.root / 'layouts.cta'
+        layouts = [
+            ('--docs',), ('--index',), ('--incremental',), ('--incremental', '--docs'),
+            ('--incremental', '--segmented'), ('--incremental', '--segmented', '--docs'), (),
+        ]
+        for generation, flags in enumerate(layouts, 1):
+            with self.subTest(flags=flags):
+                source = self.root / f'layout-{generation}'
+                restored = self.root / f'restored-{generation}'
+                invoke(CLI, 'stream', source, '--semantic', *flags, data=data)
+                result = invoke(CLI, 'pack', source, archive)
+                self.assertEqual(result['generation'], generation)
+                invoke(CLI, 'unpack', archive, restored)
+                rows = invoke(CLI, 'search', restored, 'alpha')['rows']
+                self.assertEqual([row['name'] for row in rows], ['alpha'])
+                if '--incremental' in flags:
+                    self.assertEqual(invoke(CLI, 'symbol', restored, 'alpha')['rows'], rows)
+                handle = c_api.Handle()
+                self.assertEqual(api.ct_open(bytes(restored), ctypes.byref(handle)), 0)
+                try:
+                    self.assertEqual(api.ct_verify(handle), 0)
+                    c_api.find(api, handle, b'alpha')
+                finally:
+                    api.ct_close(handle)
 
     def test_sdk(self):
         """Optional ABI check requires failure without publishing a handle to a retired graph."""

@@ -11,7 +11,7 @@ override CXXFLAGS += -pthread
 endif
 FLAGS = -Isrc -fPIC -std=c++20 -Wall -Wextra -Wpedantic -MMD -MP
 OUT ?= out/native
-OBJECTS = $(addprefix $(OUT)/,build.o languages/registry.o languages/extension.o structure.o structure_braces.o structure_basic.o jumps.o structure_python.o test_frameworks.o boards.o \
+OBJECTS = $(addprefix $(OUT)/,build.o input_summary.o languages/registry.o languages/extension.o structure.o structure_braces.o structure_basic.o jumps.o structure_python.o test_frameworks.o boards.o \
     devicetree.o hdl.o vhdl.o design.o kicad.o blender.o \
     embedded.o firmware.o devices.o pio.o symbol_index.o stable_id.o \
     summary_codec.o edge_patch.o binding_index.o selective.o documentation.o swift.o \
@@ -129,6 +129,7 @@ test: all test-io test-languages test-redundancy test-motifs test-proof-slice $(
 	python3 -B qa/universal_v1.py $(OUT)/code-tree
 	python3 -B qa/release.py $(OUT)/code-tree
 	python3 -B qa/nontext.py $(OUT)/code-tree
+	python3 -B qa/input_summary.py $(OUT)/code-tree
 	python3 -B qa/comments.py $(OUT)/code-tree
 	python3 -B qa/comments_braces.py $(OUT)/code-tree
 	python3 -B qa/comments_scripts.py $(OUT)/code-tree
@@ -215,12 +216,14 @@ test: all test-io test-languages test-redundancy test-motifs test-proof-slice $(
 	python3 -B qa/regex_reference.py $(OUT)/code-tree
 	python3 -B qa/xml_queries.py $(OUT)/code-tree
 	python3 -B qa/check.py $(OUT)/code-tree
+	python3 -B qa/query_pages.py $(OUT)/code-tree
 	python3 -B qa/extra.py $(OUT)/code-tree
 	python3 -B qa/native_c.py $(OUT)/code-tree
 	python3 -B qa/shell.py $(OUT)/code-tree
 	python3 -B qa/erlang.py $(OUT)/code-tree
 	python3 -B qa/java.py $(OUT)/code-tree
 	python3 -B qa/ts.py $(OUT)/code-tree
+	python3 -B qa/ts_rebinding.py $(OUT)/code-tree
 	python3 -B qa/script_callbacks.py $(OUT)/code-tree
 	python3 -B qa/mono.py $(OUT)/code-tree
 	python3 -B qa/language_matrix.py $(OUT)/code-tree > $(OUT)/matrix.json

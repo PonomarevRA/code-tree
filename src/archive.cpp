@@ -71,28 +71,36 @@ std::unique_ptr<ct::Mapping> verify_graph(const fs::path& folder,const Snapshot&
 class PackInput {
     storage::Spool pinned;
 public:
-    Files present;
-    std::map<Text,Text> verified;
+    std::map<Text,Text> artifacts;
 
-    // Validate the index declared by facts.cti in folder before opening the
-    // destination. A standalone graph does not require an update index.
-    explicit PackInput(const fs::path& folder):present(inspect(folder)) {
+    // Pin the exact set of files declared by the index before opening a writer.
+    // Standalone graphs may carry documentation without an index checksum.
+    explicit PackInput(const fs::path& folder) {
+        const auto present=inspect(folder);
         if (present.contains("facts.cti")) {
             Options options;
             options.previous=folder;
             storage::load_cache(options,pinned,storage::CacheUse::pack);
-            verified["facts.cti"]=pinned.cache->view();
-            if (pinned.symbols) verified["symbols.cts"]=pinned.symbols->encoded();
-            if (pinned.bindings) verified["bindings.ctb"]=pinned.bindings->view();
-            if (pinned.docs) verified["docs.ndjson"]=pinned.docs->view();
+            artifacts["facts.cti"]=pinned.cache->view();
+            if (pinned.symbols) artifacts["symbols.cts"]=pinned.symbols->encoded();
+            if (pinned.bindings) artifacts["bindings.ctb"]=pinned.bindings->view();
         } else {
             if (present.contains("symbols.cts") || present.contains("bindings.ctb"))
                 throw std::runtime_error("missing facts.cti for incremental index");
             pinned.graph=std::make_unique<Snapshot>(folder);
+            if (present.contains("docs.ndjson"))
+                pinned.docs=std::make_unique<ct::Mapping>(folder/"docs.ndjson",true);
         }
+        if (pinned.docs) artifacts["docs.ndjson"]=pinned.docs->view();
         pinned.profileMap=verify_graph(folder,*pinned.graph,present.contains("profile.ctp"));
-        if (pinned.profileMap) verified["profile.ctp"]=pinned.profileMap->view();
-        verified["graph.ctg"]=pinned.graph->encoded();
+        if (pinned.profileMap) artifacts["profile.ctp"]=pinned.profileMap->view();
+        artifacts["graph.ctg"]=pinned.graph->encoded();
+        // Readers discover sidecars by name. Reject both undeclared files
+        // and a required file that appeared after the directory scan.
+        for (auto name:names) {
+            if (present.contains(name)!=artifacts.contains(name))
+                throw std::runtime_error(std::string("snapshot index membership mismatch: ")+name);
+        }
     }
 };
 
@@ -309,20 +317,16 @@ public:
         publication.acquire(path);
     }
 
-    // Pack verified mappings in canonical order. Only independent attachments
-    // outside the declared index are streamed from folder by name.
-    ArchiveStats publish(const fs::path& folder,const PackInput& files) {
+    // Publish only pinned bytes in canonical order. No input path is reopened
+    // after waiting for the destination lock.
+    ArchiveStats publish(const PackInput& files) {
         for (Id i=0;i<names.size();++i) {
-            if (auto it=files.verified.find(names[i]);it!=files.verified.end()) {
-                Text bytes=it->second;
-                append(i,bytes.size(),[bytes](uint64_t offset,char* dst,size_t n) {
-                    std::memcpy(dst,bytes.data()+offset,n);
-                },{});
-                continue;
-            }
-            if (!files.present.contains(names[i])) continue;
-            Handle input(folder/names[i],O_RDONLY);
-            append(i,input.size(),[&](uint64_t offset,char* dst,size_t n){ input.read(offset,dst,n); },{});
+            auto it=files.artifacts.find(names[i]);
+            if (it==files.artifacts.end()) continue;
+            Text bytes=it->second;
+            append(i,bytes.size(),[bytes](uint64_t offset,char* dst,size_t n) {
+                std::memcpy(dst,bytes.data()+offset,n);
+            },{});
         }
         return commit();
     }
@@ -444,7 +448,7 @@ ArchiveStats archive_pack(const fs::path& folder,const fs::path& path,uint64_t e
     if (!expected && !fs::exists(fs::symlink_status(path))) return archive_create(folder,path);
     archive::PackInput files(folder);
     archive::Handle file(path,O_RDWR);
-    return archive::Appender(file,false,expected,path).publish(folder,files);
+    return archive::Appender(file,false,expected,path).publish(files);
 }
 
 ArchiveStats archive_create(const fs::path& folder,const fs::path& path) {
@@ -456,7 +460,7 @@ ArchiveStats archive_create(const fs::path& folder,const fs::path& path) {
         throw std::runtime_error("archive destination inside source snapshot");
     archive::Stage stage(path);
     archive::Handle file(stage.ready(),O_RDWR|O_CREAT|O_EXCL);
-    auto stats=archive::Appender(file,true,0).publish(folder,files);
+    auto stats=archive::Appender(file,true,0).publish(files);
     stage.publish(path);
     return stats;
 }

@@ -277,11 +277,12 @@ class Vacuum(unittest.TestCase):
     def test_clean_shared_pages(self):
         """Repeated data and a paged directory are counted only once on a fresh pack."""
         base = self.root / 'base'
-        invoke(CLI, 'stream', base, '--index', data=b''.join(frames(fixture(1, 1))))
-        for name in ('docs.ndjson', 'symbols.cts'):
-            (base / name).write_bytes(b'Z' * (128 * 16384))
+        invoke(CLI, 'stream', base, data=b''.join(frames(fixture(1, 1))))
+        # Share the final docs chunk with graph.ctg in addition to the 255 repeats.
+        graph = (base / 'graph.ctg').read_bytes()
+        (base / 'docs.ndjson').write_bytes(b'Z' * (256 * 16384) + graph)
         packed = invoke(CLI, 'pack', base, self.archive)
-        self.assertGreaterEqual(packed['reused'], 255)
+        self.assertEqual(packed['reused'], 256)
         raw = self.archive.read_bytes()
         self.assertGreater(struct.unpack_from('<8s7Q', raw)[5], 4096)
         info = invoke(CLI, 'archive-space', self.archive)
@@ -303,7 +304,7 @@ class Vacuum(unittest.TestCase):
     def test_thresholds(self):
         """Isolate the byte floor and fractional threshold with an unpublished tail."""
         base = self.root / 'base'
-        invoke(CLI, 'stream', base, '--index', data=b''.join(frames(fixture(1, 1))))
+        invoke(CLI, 'stream', base, data=b''.join(frames(fixture(1, 1))))
         for large in (False, True):
             self.archive = self.root / f'threshold-{large}.cta'
             if large:

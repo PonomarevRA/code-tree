@@ -58,7 +58,7 @@ class ArchiveRanges(unittest.TestCase):
         self.snapshot = self.root / 'base'
         self.archive = self.root / 'data.cta'
         self.sidecar = self.snapshot / 'docs.ndjson'
-        invoke(CLI, 'stream', self.snapshot, '--index',
+        invoke(CLI, 'stream', self.snapshot,
                data=b''.join(frames({'main.py': 'def main(): return 42'})))
         rng = random.Random(1973)
         self.data = b''.join(bytes([i]) * 16384 for i in range(8)) + rng.randbytes(60000)
@@ -154,12 +154,14 @@ class ArchiveRanges(unittest.TestCase):
 
     def test_compaction_sharing(self):
         """Identical extents in two files still share one physical payload after compaction."""
-        self.sidecar.write_bytes(b'Z' * (128 * 16384))
-        (self.snapshot / 'symbols.cts').write_bytes(self.sidecar.read_bytes())
+        # The last docs chunk matches the graph. Compaction must retain this
+        # cross-file alias as well as the 255 repeated full-size chunks.
+        graph = (self.snapshot / 'graph.ctg').read_bytes()
+        self.sidecar.write_bytes(b'Z' * (256 * 16384) + graph)
         invoke(CLI, 'pack', self.snapshot, self.archive)
         target = self.root / 'compact.cta'
         result = invoke(CLI, 'archive-compact', self.archive, target)
-        self.assertGreaterEqual(result['reused'], 255)
+        self.assertEqual(result['reused'], 256)
         self.assertLess(target.stat().st_size, 65536)
         self.assertEqual(invoke(CLI, 'archive-verify', target)['generation'], 1)
         after = self.root / 'unpacked'

@@ -1,4 +1,5 @@
 #include "pipeline/stages.hpp"
+#include "input_summary.hpp"
 #include "profile_store.hpp"
 #include "archive_session.hpp"
 #include "../include/code_tree.h"
@@ -51,6 +52,11 @@ Activity ingest(NextChange next,const fs::path& destination,const Options& suppl
         throw std::invalid_argument("native token cache requires serial native semantic mode");
     if (options.syntax && !options.semantic) throw std::invalid_argument("syntax requires semantic mode");
     pipeline::consume(std::move(next),options,files,spool,stats);
+    // Sparse updates may only materialize one page, or none for an empty stream.
+    if (options.inputs) {
+        bool sameCount=spool.graph && (spool.partial() || (!stats.parsed && !stats.deleted));
+        options.inputs->finish(sameCount?spool.cached_files:files.size());
+    }
     stats.summaryFiles=spool.projectSummaries;
     pipeline::commit(files,spool,options,stats,folder);
     return stats;

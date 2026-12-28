@@ -1,7 +1,10 @@
 #include "query.hpp"
+#include "query_page.hpp"
 #include <algorithm>
 #include <cwctype>
 #include <ostream>
+#include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ct {
@@ -76,13 +79,18 @@ void edge(std::ostream& out,const Snapshot& s, Call c) {
     out << '}';
 }
 
-// Preserve unknown calls on their caller without introducing synthetic vertices.
-void vertex(std::ostream& out,const Snapshot& s, Id id) {
-    auto n=s.node(id);
+// Both streaming and paged rows start with the same declaration fields.
+void vertex_fields(std::ostream& out,const Snapshot& s,Id id,const Vertex& n) {
     out << R"({"id":)" << quote(s.key(id)) << R"(,"file":)" << quote(s.text(n.file))
         << R"(,"line":)" << n.line << R"(,"column":)" << n.column
         << R"(,"name":)" << quote(s.text(n.name)) << R"(,"kind":)" << quote(s.text(n.kind))
         << R"(,"signature":)" << quote(s.text(n.signature)) << R"(,"provider":)" << quote(s.text(n.provider));
+}
+
+// Preserve unknown calls on their caller without introducing synthetic vertices.
+void vertex(std::ostream& out,const Snapshot& s, Id id) {
+    auto n=s.node(id);
+    vertex_fields(out,s,id,n);
     bool first=true;
     for (size_t j=0;j<n.count;++j) {
         auto c=s.call(n.first+j);
@@ -169,16 +177,23 @@ void tree(std::ostream& out,const Snapshot& s,Id root,size_t limit) {
     out<<R"(],"truncated":)"<<(truncated?"true":"false")<<'}';
 }
 
+// Return the next matching declaration in snapshot order, or unknown at EOF.
+Id next_match(const Snapshot& s,const std::wstring& needle,Id first) {
+    for (Id i=first;i<s.size();++i) {
+        auto n=s.node(i);
+        if (lower(s.text(n.name)).find(needle)!=Text::npos ||
+            lower(s.text(n.signature)).find(needle)!=Text::npos) return i;
+    }
+    return unknown;
+}
+
 // Fetch one more match than requested to distinguish complete and truncated rows.
 void rows(std::ostream& out,const Snapshot& s, Text command,Text key,size_t limit) {
     size_t count=0;
     out << R"({"rows":[)";
     if (command=="search") {
         auto needle=lower(key);
-        for (Id i=0;i<s.size();++i) {
-            auto n=s.node(i);
-            if (lower(s.text(n.name)).find(needle)==Text::npos &&
-                lower(s.text(n.signature)).find(needle)==Text::npos) continue;
+        for (Id i=next_match(s,needle,0);i!=unknown;i=next_match(s,needle,i+1)) {
             if (++count>limit) break;
             if (count>1) out << ',';
             vertex(out,s,i);
@@ -197,11 +212,19 @@ void rows(std::ostream& out,const Snapshot& s, Text command,Text key,size_t limi
     }
     out << R"(],"truncated":)" << (count>limit ? "true" : "false") << '}';
 }
-}
 
-// A FIFO queue and one predecessor per visited node bound memory by the
-// search budget, independently of the size of the mapped snapshot.
-PathResult shortest_path(const Snapshot& graph,Id start,Id goal,PathRequest request) {
+// Keep the original call for each first arrival so writing a bounded route
+// never has to reopen a site after the traversal has spent its last probe.
+struct PathScan {
+    pages::Counts counts;
+    size_t maxSites;
+    bool exhausted=false;
+    std::unordered_map<Id,Call> witnesses;
+};
+
+// Share the same queue, seen set and predecessor selection with legacy
+// queries. Check the optional probe cap before accessing either site index.
+PathResult walk(const Snapshot& graph,Id start,Id goal,PathRequest request,PathScan* scan) {
     if (start>=graph.size() || goal>=graph.size())
         throw std::invalid_argument("invalid path endpoint");
     if (start==goal) return {PathStatus::found,0,{}};
@@ -214,9 +237,14 @@ PathResult shortest_path(const Snapshot& graph,Id start,Id goal,PathRequest requ
         size_t outgoing=request.direction==PathDirection::reverse ? 0 : node.count;
         size_t incoming=request.direction==PathDirection::forward ? 0 : node.incoming;
         for (size_t j=0;j<outgoing+incoming;++j) {
+            if (scan && scan->counts.scanned()==scan->maxSites) {
+                scan->exhausted=true;
+                return {PathStatus::budget_exhausted,examined,{}};
+            }
             bool reverse=j>=outgoing;
             Id slot=reverse ? graph.incoming(node.reverse+(j-outgoing)) : node.first+j;
             auto call=graph.call(slot);
+            if (scan) scan->counts.observe(call);
             if (call.target==unknown) continue;
             if (examined==request.budget) return {PathStatus::budget_exhausted,examined,{}};
             ++examined;
@@ -226,10 +254,97 @@ PathResult shortest_path(const Snapshot& graph,Id start,Id goal,PathRequest requ
             // is dequeued. A cycle or leaf alone does not truncate a search.
             if (current.depth==request.depth) return {PathStatus::depth_exhausted,examined,{}};
             queue.push_back({next,slot,i,current.depth+1});
+            if (scan) scan->witnesses.emplace(slot,call);
             if (next==goal) return {PathStatus::found,examined,route(queue)};
         }
     }
     return {PathStatus::no_path,examined,{}};
+}
+}
+
+// Legacy C++ and C ABI clients retain their original resolved-edge budget.
+PathResult shortest_path(const Snapshot& graph,Id start,Id goal,PathRequest request) {
+    return walk(graph,start,goal,request,nullptr);
+}
+
+// Return a page of declaration fragments. The next offset counts every
+// outgoing site, including resolved calls omitted from the unresolved list.
+void search_page(const Snapshot& graph,Text key,size_t limit,QueryPage options,std::ostream& out) {
+    auto needle=lower(key);
+    pages::Cursor cursor(graph,"search",key);
+    pages::Position at;
+    if (options.cursor.empty()) at.row=next_match(graph,needle,0);
+    else at=cursor.decode(options.cursor);
+    pages::Page page(cursor,options.maxBytes,R"({"rows":[)");
+    pages::Counts counts;
+    size_t rows=0;
+    while (at.row!=unknown) {
+        if (rows==limit) return page.emit(out,counts,"limit");
+        Id id=at.row;
+        if (id>=graph.size()) throw std::invalid_argument("invalid search cursor node");
+        auto node=graph.node(id);
+        if (at.offset && at.offset>=node.count) throw std::invalid_argument("invalid search cursor site");
+        std::ostringstream fields;
+        if (rows++) fields<<',';
+        vertex_fields(fields,graph,id,node);
+        std::string atom=fields.str();
+        bool nested=false;
+        do {
+            bool probe=at.offset<node.count;
+            if (probe) {
+                if (counts.scanned()==options.maxSites) return page.emit(out,counts,"sites");
+                if (!page.can_probe()) return page.emit(out,counts,"bytes");
+                auto call=graph.call(node.first+at.offset++);
+                counts.observe(call);
+                if (call.target==unknown) {
+                    std::ostringstream entry;
+                    site(entry,graph,call);
+                    atom+=nested ? ",{" : R"(,"unresolved":[{)";
+                    atom+=entry.str();
+                    atom+='}';
+                    nested=true;
+                }
+            }
+            Text close=nested ? "]}]" : "}]";
+            if (at.offset==node.count) {
+                atom+=nested ? "]}" : "}";
+                close="]";
+                at={next_match(graph,needle,id+1),0};
+            }
+            if (!page.append(atom,close,at,counts,true)) return page.emit(out,counts,"bytes",probe);
+            atom.clear();
+        } while (at.row==id);
+    }
+    page.emit(out,counts);
+}
+
+// A found witness is paged in BFS order. A halted walk has no witness
+// and must be retried with an increased traversal limit.
+void path_page(const Snapshot& graph,Id start,Id goal,PathRequest request,QueryPage options,std::ostream& out) {
+    auto key=std::to_string(start)+":"+std::to_string(goal)+":"+std::to_string(int(request.direction));
+    pages::Cursor cursor(graph,"path",key);
+    pages::Position at{0,0};
+    if (!options.cursor.empty()) at=cursor.decode(options.cursor);
+    PathScan scan{{},options.maxSites,false,{}};
+    auto result=walk(graph,start,goal,request,&scan);
+    Text status=scan.exhausted ? "site-budget-exhausted" : path_status(result.status);
+    auto prefix=R"({"status":)"+quote(status)+R"(,"examined":)"+std::to_string(result.examined)+R"(,"path":)";
+    if (result.status!=PathStatus::found) {
+        pages::Page page(cursor,options.maxBytes,prefix+"null","");
+        return page.emit(out,scan.counts,result.status==PathStatus::no_path ? "" : status);
+    }
+    if (at.row || (at.offset && at.offset>=result.slots.size()))
+        throw std::invalid_argument("invalid path cursor");
+    pages::Page page(cursor,options.maxBytes,prefix+"[");
+    for (Id i=at.offset;i<result.slots.size();++i) {
+        std::ostringstream entry;
+        if (i!=at.offset) entry<<',';
+        edge(entry,graph,scan.witnesses.at(result.slots[i]));
+        pages::Position following;
+        if (i+1<result.slots.size()) following={0,i+1};
+        if (!page.append(entry.str(),"]",following,scan.counts)) return page.emit(out,scan.counts,"bytes");
+    }
+    page.emit(out,scan.counts);
 }
 
 // Write successful sites in traversal order, retaining the export edge shape.

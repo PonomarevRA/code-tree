@@ -1,8 +1,30 @@
 #include "languages/registry.hpp"
 #include "pipeline/stages.hpp"
+#include "input_summary.hpp"
 #include "../../include/code_tree.h"
 #include <iomanip>
 #include <sstream>
+
+namespace ct {
+// Count accepted inputs independently of parser errors in the graph metadata.
+std::string InputSummary::json() const {
+    if (!known) return R"({"status":"unknown"})";
+    constexpr std::array labels={"binary","invalid-utf8","invalid-wide","nontext"};
+    std::array<size_t,size_t(Reason::count)> counts{};
+    for (auto& entry:skipped) ++counts[size_t(entry.second)];
+    std::ostringstream out;
+    out << R"({"status":"known","inputs":)" << accepted+skipped.size()
+        << R"(,"accepted":)" << accepted << R"(,"skipped":)" << skipped.size() << R"(,"reasons":{)";
+    bool first=true;
+    for (size_t i=0;i<counts.size();++i) {
+        if (!counts[i]) continue;
+        if (!first) out << ',';
+        out << quote(labels[i]) << ':' << counts[i];
+        first=false;
+    }
+    return out.str()+"}}";
+}
+}
 
 namespace ct::pipeline {
 using namespace storage;
