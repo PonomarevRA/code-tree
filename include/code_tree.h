@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define CT_VERSION "0.1.3"
+#define CT_VERSION "0.1.4"
 #define CT_ABI_VERSION 1u
 /* Revision of persisted analysis rules. It can advance within ABI 1. */
 #define CT_INDEX_SIGNATURE "CTI021"
@@ -175,6 +175,22 @@ int32_t ct_get_node(const ct_snapshot *snapshot, uint32_t id, ct_node *out);
    preserve the original source and target, including parallel edges. */
 int32_t ct_get_site(const ct_snapshot *snapshot, uint32_t id, uint32_t direction,
                     uint32_t index, ct_site *out);
+
+/* Optional ABI 1 extension. Resolve these symbols at runtime for older builds.
+   Read exactly count (1..10000) records starting at zero-based first from a
+   verified graph. Use ct_info.nodes or ct_info.sites as the exclusive limit.
+   Sites concatenate all CT_OUTGOING lists in node order, including duplicates
+   and unresolved sites. The relation matches export and is empty for unresolved
+   sites. All views are borrowed until ct_close. Supply count writable slots.
+   Invalid ranges return CT_INVALID. Discard the entire buffer on any error. */
+typedef struct {
+    ct_site site;
+    ct_view relation;
+} ct_site_fact_v1;
+int32_t ct_get_nodes_v1(const ct_snapshot *snapshot, uint32_t first,
+                        size_t count, ct_node *out);
+int32_t ct_get_sites_v1(const ct_snapshot *snapshot, uint32_t first,
+                        size_t count, ct_site_fact_v1 *out);
 
 enum { CT_PATH_FORWARD = 0, CT_PATH_REVERSE = 1, CT_PATH_BOTH = 2 };
 enum {

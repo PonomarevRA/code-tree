@@ -101,6 +101,17 @@ ct::Vertex node(const ct_snapshot* snapshot,uint32_t id) {
     return snapshot->graph.node(id);
 }
 
+// Single and range reads expose identical snapshot-local ordinals and strings.
+ct_node node_view(const ct::Snapshot& graph,ct::Vertex n) {
+    return {n.line,n.column,n.count,n.incoming,view(graph.text(n.file)),view(graph.text(n.name)),
+            view(graph.text(n.kind)),view(graph.text(n.signature)),view(graph.text(n.provider))};
+}
+
+// Check the whole range before writing. Avoid wrapping first + count.
+void check_range(uint32_t first,size_t count,uint32_t limit) {
+    require(count && count<=10000 && first<limit && count<=limit-first,"invalid graph range");
+}
+
 // Both direct lookups and shortest paths borrow the same snapshot strings.
 ct_site site_view(const ct::Snapshot& graph,ct::Id slot) {
     auto site=graph.call(slot);
@@ -276,9 +287,37 @@ int32_t ct_get_node(const ct_snapshot* snapshot,uint32_t id,ct_node* out) {
     return guarded([&] {
         require(out,"missing node output");
         auto n=node(snapshot,id);
+        *out=node_view(snapshot->graph,n);
+        return CT_OK;
+    });
+}
+
+// Read a contiguous declaration range without allocating a second graph.
+int32_t ct_get_nodes_v1(const ct_snapshot* snapshot,uint32_t first,size_t count,ct_node* out) {
+    return guarded([&] {
+        require(snapshot && out,"missing handle or node buffer");
         const auto& graph=snapshot->graph;
-        *out={n.line,n.column,n.count,n.incoming,view(graph.text(n.file)),view(graph.text(n.name)),
-              view(graph.text(n.kind)),view(graph.text(n.signature)),view(graph.text(n.provider))};
+        check_range(first,count,graph.size());
+        for (size_t i=0;i<count;++i)
+            out[i]=node_view(graph,graph.node(ct::Id(first+i)));
+        return CT_OK;
+    });
+}
+
+// Verified sites already follow caller order. Avoid reloading the caller per
+// site and use the same provider-specific relation rules as the CLI export.
+int32_t ct_get_sites_v1(const ct_snapshot* snapshot,uint32_t first,size_t count,ct_site_fact_v1* out) {
+    return guarded([&] {
+        require(snapshot && out,"missing handle or site buffer");
+        const auto& graph=snapshot->graph;
+        check_range(first,count,graph.sites());
+        for (size_t i=0;i<count;++i) {
+            auto site=site_view(graph,ct::Id(first+i));
+            ct_view relation{};
+            if (site.target!=CT_UNRESOLVED)
+                relation=view(ct::edge_relation({site.reason.data,site.reason.size}));
+            out[i]={site,relation};
+        }
         return CT_OK;
     });
 }

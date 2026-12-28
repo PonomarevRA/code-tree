@@ -1,6 +1,6 @@
 # Code Tree
 
-[Скачать 0.1.3](https://github.com/PonomarevRA/code-tree/releases/tag/v0.1.3) · CTI021 · C ABI 1. Перед обновлением старых индексов пересоберите их из исходников. [Переход на новую версию](docs/first-release.md).
+[Скачать 0.1.4](https://github.com/PonomarevRA/code-tree/releases/tag/v0.1.4) · CTI021 · C ABI 1. Перед обновлением старых индексов пересоберите их из исходников. [Переход на новую версию](docs/first-release.md).
 
 **Code Tree строит локальный граф вызовов и зависимостей по исходному коду.** Через CLI на C++20 и C API можно найти вызывающий код, проследить путь и увидеть, какие символы затрагивает изменение. Нативный анализ читает каталог или поток файлов без модели, сервера базы данных и запуска сборки проекта.
 
@@ -123,6 +123,6 @@ make sdk test-sdk      # переносимый SDK и примеры на C
 
 ## Как сослаться на проект
 
-PonomarevRA (2026). *Code Tree: Incremental code graphs for multilingual static analysis* (0.1.3) [Программное обеспечение]. [GitHub](https://github.com/PonomarevRA/code-tree).
+PonomarevRA (2026). *Code Tree: Incremental code graphs for multilingual static analysis* (0.1.4) [Программное обеспечение]. [GitHub](https://github.com/PonomarevRA/code-tree).
 
 Используйте [CITATION.cff](CITATION.cff) или [BibTeX](docs/wiki/Evaluation-RU.md#bibtex). Укажите коммит и параметры анализа. Особенно полезны [небольшие воспроизводимые примеры](CONTRIBUTING.md) пропущенных и ошибочных связей.

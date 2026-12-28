@@ -82,6 +82,26 @@ static int check_paths(ct_snapshot *snapshot, uint32_t caller, uint32_t target) 
     return 0;
 }
 
+/* Compare contiguous declarations and outgoing facts against scalar ABI 1. */
+static int check_ranges(ct_snapshot *snapshot,ct_info info,uint32_t caller,uint32_t target) {
+    ct_node nodes[2];
+    ct_site_fact_v1 fact;
+    CHECK(ct_get_nodes_v1(snapshot,0,2,nodes)==CT_OK);
+    CHECK(ct_get_nodes_v1(snapshot,caller,1,nodes)==CT_OK);
+    CHECK(nodes[0].outgoing==1 && nodes[0].name.size==3 && !memcmp(nodes[0].name.data,"run",3));
+    CHECK(ct_get_sites_v1(snapshot,0,1,&fact)==CT_OK);
+    CHECK(fact.site.source==caller && fact.site.target==target);
+    CHECK(fact.relation.size==5 && !memcmp(fact.relation.data,"calls",5));
+    CHECK(ct_get_nodes_v1(snapshot,0,0,nodes)==CT_INVALID);
+    CHECK(ct_get_nodes_v1(snapshot,info.nodes-1,2,nodes)==CT_INVALID);
+    CHECK(ct_get_nodes_v1(snapshot,0,1,NULL)==CT_INVALID);
+    CHECK(ct_get_sites_v1(snapshot,info.sites,1,&fact)==CT_INVALID);
+    CHECK(ct_get_sites_v1(snapshot,UINT32_MAX,SIZE_MAX,&fact)==CT_INVALID);
+    CHECK(ct_get_sites_v1(snapshot,0,1,NULL)==CT_INVALID);
+    CHECK(ct_get_sites_v1(NULL,0,1,&fact)==CT_INVALID);
+    return 0;
+}
+
 /* No snapshot or NUL terminator is required for recognition. */
 static int check_detection(void) {
     ct_detection result;
@@ -131,6 +151,7 @@ int main(int argc, char **argv) {
     CHECK(ct_get_site(snapshot,target,CT_INCOMING,0,&site)==CT_OK);
     CHECK(site.source==caller && site.target==target);
     CHECK(check_paths(snapshot,caller,target)==0);
+    CHECK(check_ranges(snapshot,info,caller,target)==0);
     CHECK(ct_stable_id(snapshot,target,stable)==CT_OK && strlen(stable)==32);
     CHECK(ct_get_site(snapshot,target,CT_INCOMING,1,&site)==CT_INVALID);
     CHECK(ct_get_node(snapshot,CT_UNRESOLVED,&node)==CT_INVALID);
