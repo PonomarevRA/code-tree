@@ -16,7 +16,7 @@ Start with a reproducible comparison. Run `make test` for the local suite, `make
   author  = {{PonomarevRA}},
   title   = {{Code Tree}: Incremental code graphs for multilingual static analysis},
   year    = {2026},
-  version = {0.1.2},
+  version = {0.1.3},
   url     = {https://github.com/PonomarevRA/code-tree}
 }
 ```

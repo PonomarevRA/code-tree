@@ -13,7 +13,7 @@ from stream import frames, invoke
 
 FLAGS = ('--incremental', '--semantic', '--segmented', '--docs', '--probabilistic', '--structure=loops')
 SOURCE = b''.join(frames({'main.cpp': 'void f(){} void g(){ f(); }'}))
-VERSION = {'version': '0.1.2', 'abi': 1, 'index': 'CTI021'}
+VERSION = {'version': '0.1.3', 'abi': 1, 'index': 'CTI021'}
 
 
 class Release(unittest.TestCase):

@@ -1,6 +1,6 @@
 # Code Tree
 
-[Download 0.1.2](https://github.com/PonomarevRA/code-tree/releases/tag/v0.1.2) · CTI021 · C ABI 1. Rebuild older indexes from source before updating them. See [migration details](docs/first-release.md).
+[Download 0.1.3](https://github.com/PonomarevRA/code-tree/releases/tag/v0.1.3) · CTI021 · C ABI 1. Rebuild older indexes from source before updating them. See [migration details](docs/first-release.md).
 
 **Code Tree builds a local call and dependency graph from source code.** Use the C++20 CLI or C API to find callers, follow a path, and see which symbols a change can reach. The native build reads a directory or a stream of files without a model, database server, or project build.
 
@@ -123,6 +123,6 @@ The native build works offline. Only run `make local-deps` if you want to fetch 
 
 ## Cite Code Tree
 
-PonomarevRA (2026). *Code Tree: Incremental code graphs for multilingual static analysis* (0.1.2) [Software]. [GitHub](https://github.com/PonomarevRA/code-tree).
+PonomarevRA (2026). *Code Tree: Incremental code graphs for multilingual static analysis* (0.1.3) [Software]. [GitHub](https://github.com/PonomarevRA/code-tree).
 
 Use [CITATION.cff](CITATION.cff) or [BibTeX](docs/wiki/Evaluation.md#bibtex), and include the exact commit and flags in your methods. [Contributions](CONTRIBUTING.md) are welcome, especially small reproducible examples of missing or incorrect edges.

@@ -1,7 +1,10 @@
 #include "extra_lexer.hpp"
 #include "symbols.hpp"
+#include "preprocess.hpp"
+#include "stream.hpp"
 #include <algorithm>
 #include <filesystem>
+#include <tuple>
 
 namespace ct {
 namespace {
@@ -12,7 +15,7 @@ using symbols::View;
 // they start after a declaration. Preserve the original bytes for positions.
 class DirectiveLines {
     View rest;
-    bool matlab,block=false,continued=false,importPath=false;
+    bool matlab,block=false,continued=false;
     std::string rawEnd;
     size_t matlabDepth=0;
 
@@ -44,18 +47,6 @@ class DirectiveLines {
         }
         literal=line[i];
         return literal_end(line,i+1);
-    }
-
-    // A block ending on a later line may still be followed by a real import.
-    // The path belongs to the physical line on which its opening quote occurs.
-    void token(View tail) {
-        if (importPath) {
-            importPath=false;
-            if (tail.starts_with('"')) quoted=tail;
-        } else if (first.empty()) {
-            first=tail;
-            importPath=tail.starts_with("#import");
-        }
     }
 
     // Continue scanning after a declaration to catch trailing block comments.
@@ -96,10 +87,9 @@ class DirectiveLines {
                 return;
             }
             if (tail.starts_with("/*")) { block=true; i+=2; continue; }
-            token(tail);
-            if (importPath) i+=7;
+            if (first.empty()) first=tail;
             // A C++ digit separator does not start a character literal.
-            else if (extra::digit(line[i])) {
+            if (extra::digit(line[i])) {
                 do ++i; while (i<line.size() && (extra::digit(line[i]) ||
                               extra::initial(line[i]) || line[i]==39));
             }
@@ -108,7 +98,7 @@ class DirectiveLines {
         }
     }
 public:
-    View raw,first,quoted;
+    View raw,first;
     explicit DirectiveLines(View text,bool detectMatlab=false):rest(text),matlab(detectMatlab) {}
 
     // Read one physical line, treating CRLF as a single newline.
@@ -117,8 +107,7 @@ public:
         raw=rest.substr(0,rest.find_first_of("\r\n"));
         rest.remove_prefix(raw.size());
         if (!rest.empty()) rest.remove_prefix(rest.starts_with("\r\n")?2:1);
-        first=quoted={};
-        if (!block) importPath=false;
+        first={};
         scan();
         return true;
     }
@@ -152,9 +141,21 @@ using Tokens=std::vector<extra::Token>;
 
 class Scanner {
     const File& file;
+    const AppleDirectives& directives;
     bool metal;
     Output out;
+    bool partial=false;
     Tokens t;
+
+    // Only delimiter failures permit recovery. Never retry an unterminated
+    // literal, an invalid comment or a limit violation as a source fragment.
+    Tokens tokenize(View source) {
+        try { return extra::Lexer(source,extra::Language::cpp).run(); }
+        catch (const extra::Unbalanced&) {
+            partial=true;
+            return extra::Lexer(source,extra::Language::cpp).recover_cpp_declarations();
+        }
+    }
 
     View at(size_t i) const { return i<t.size()?t[i].text:View{}; }
     bool word(size_t i) const { return !at(i).empty() && extra::initial(at(i).front()); }
@@ -162,6 +163,18 @@ class Scanner {
     size_t next(size_t i) const {
         if (at(i)=="[" || at(i)=="(" || at(i)=="{") return t[i].mate+1;
         return i+1;
+    }
+
+    // A missing branch can change arity or selector spelling, even if the
+    // tokens on either side form a valid shorter expression. Test just this
+    // span so that neighboring statements in the same body remain usable.
+    bool uncertain(size_t first,size_t last) const {
+        const auto& gaps=directives.gaps;
+        if (gaps.empty() || first>=t.size()) return false;
+        auto begin=std::pair{t[first].line,t[first].column};
+        auto gap=std::lower_bound(gaps.begin(),gaps.end(),begin);
+        if (gap==gaps.end()) return false;
+        return last>=t.size() || *gap<=std::pair{t[last].line,t[last].column};
     }
 
     // Keep full selector spelling, ignoring colons in nested message arguments.
@@ -185,6 +198,7 @@ class Scanner {
     void messages(Id caller,View owner,View sign,size_t begin,size_t end) {
         for (size_t i=begin;i<end;++i) {
             if (at(i)!="[" || !word(i+1) || !word(i+2) || i+2>=t[i].mate) continue;
+            if (uncertain(i,t[i].mate)) continue;
             auto receiver=at(i+1);
             auto name=selector(i+2,t[i].mate);
             if (name=="newFunctionWithName:" && at(i+4)=="@" && at(i+5).starts_with('"')) {
@@ -207,6 +221,7 @@ class Scanner {
         if (!word(start)) return i+1;
         auto end=start;
         while (end<t.size() && at(end)!=";" && at(end)!="{" && at(end)!="@") end=next(end);
+        if (uncertain(i,end)) return at(end)=="{" ? next(end) : end;
         auto name=selector(start,end);
         bool body=at(end)=="{";
         auto signature=String(at(i))+"["+String(owner)+" "+name+"]";
@@ -220,13 +235,19 @@ class Scanner {
 
     // Record class/protocol relationships and named properties without
     // guessing runtime receiver types or manufacturing getter/setter calls.
-    void objc() {
+    void objc(const std::vector<Include>& imports) {
         View owner;
         Id type=missing;
         for (size_t i=0;i<t.size();) {
             if (at(i)=="@" && at(i+1)=="end") { owner={}; type=missing; i+=2; continue; }
             auto kind=at(i+1);
             if (at(i)=="@" && word(i+2) && (kind=="interface" || kind=="implementation" || kind=="protocol")) {
+                if (uncertain(i,i+2)) {
+                    type=missing;
+                    owner={};
+                    i+=3;
+                    continue;
+                }
                 owner=at(i+2);
                 type=out.node(pos(i+2),owner,"objc-"+String(kind),String(kind)+" "+String(owner));
                 bool category=at(i+3)=="(";
@@ -237,7 +258,7 @@ class Scanner {
                 } else out.use(type,pos(i+2),owner,"uses:objc:"+String(owner));
                 i+=3;
                 if (category) i=next(i);
-                if (at(i)==":" && word(i+1)) {
+                if (at(i)==":" && word(i+1) && !uncertain(i,i+1)) {
                     out.use(type,pos(i+1),at(i+1),"inherits:objc:"+String(at(i+1)));
                     i+=2;
                 }
@@ -248,9 +269,10 @@ class Scanner {
                 continue;
             }
             if (type!=missing && at(i)=="@" && kind=="property") {
+                auto property=i;
                 i+=2;
                 while (i<t.size() && at(i)!=";" && at(i)!="@") ++i;
-                if (at(i)==";" && word(i-1)) {
+                if (at(i)==";" && word(i-1) && !uncertain(property,i)) {
                     auto name=at(i-1);
                     auto id=out.node(pos(i-1),name,"objc-property",String(owner)+"."+String(name));
                     out.child(type,id,pos(i-1),name);
@@ -264,19 +286,11 @@ class Scanner {
         out.define(anchor,"objc:unit:"+file.path);
         out.define(anchor,"includes:objc:"+file.path);
         // A quoted local import is a dependency only when it resolves inside the supplied root.
-        DirectiveLines lines(file.text);
-        for (Id line=1;lines.next();++line) {
-            auto quoted=lines.quoted;
-            if (quoted.empty()) continue;
-            auto close=quoted.find('"',1);
-            if (close==View::npos || close>1024) continue;
-            auto path=quoted.substr(1,close-1);
-            auto target=(std::filesystem::path(file.path).parent_path()/path).lexically_normal().generic_string();
+        for (const auto& item:imports) {
+            if (item.path.size()>1023) continue;
+            auto target=(std::filesystem::path(file.path).parent_path()/item.path).lexically_normal().generic_string();
             if (target.starts_with("../") || target.starts_with('/')) continue;
-            Id column=2;
-            for (unsigned char c:lines.raw.substr(0,quoted.data()-lines.raw.data()))
-                if ((c&192)!=128) column+=1+(c>=240);
-            out.use(anchor,{line,column},path,"includes:objc:"+target);
+            out.use(anchor,{item.line,item.column},item.path,"includes:objc:"+target);
         }
     }
 
@@ -293,13 +307,18 @@ class Scanner {
         for (size_t i=0;i<t.size();++i) {
             if (at(i)=="kernel" || at(i)=="fragment" || at(i)=="vertex") stage=at(i);
             if (at(i)==";") stage={};
-            if (at(i)=="struct" && word(i+1) && at(i+2)=="{")
+            if (at(i)=="struct" && word(i+1) && at(i+2)=="{" && !uncertain(i,i+2))
                 out.node(pos(i+1),at(i+1),"metal-struct");
             if (at(i)=="{") { i=t[i].mate; continue; }
             if (!word(i) || at(i+1)!="(") continue;
             auto body=next(i+1);
             while (at(body)=="[") body=next(body);
             if (at(body)!="{") continue;
+            if (uncertain(i,body)) {
+                stage={};
+                i=t[body].mate;
+                continue;
+            }
             auto name=String(at(i));
             auto count=arity(i+1);
             auto id=out.node(pos(i),name,stage.empty()?"metal-function":"metal-"+String(stage),
@@ -310,32 +329,57 @@ class Scanner {
             for (size_t j=body+1;j<t[body].mate;++j) {
                 if (!word(j) || at(j+1)!="(" || at(j-1)=="." || at(j-1)=="->") continue;
                 if (at(j)=="if" || at(j)=="for" || at(j)=="while" || at(j)=="switch" || at(j)=="return") continue;
+                if (uncertain(j,t[j+1].mate)) continue;
                 out.use(id,pos(j),at(j),"metal:fn:"+String(at(j)),arity(j+1));
             }
             i=t[body].mate;
         }
     }
 public:
-    explicit Scanner(const File& input):file(input),metal(file.path.ends_with(".metal")),
-        out(input,metal?"native-metal":"native-objc"),t(extra::Lexer(input.text,extra::Language::cpp).run()) {}
+    // Tokens borrow the filtered source and identifier aliases for this scan only.
+    Scanner(const File& input,const AppleDirectives& active):file(input),directives(active),metal(file.path.ends_with(".metal")),
+        out(input,metal?"native-metal":"native-objc"),t(tokenize(input.text)) {
+        const auto& aliases=directives.aliases;
+        auto alias=aliases.begin();
+        for (auto& token:t) {
+            while (alias!=aliases.end() && std::tie(alias->line,alias->column)<std::tie(token.line,token.column))
+                ++alias;
+            if (alias==aliases.end()) break;
+            if (alias->line==token.line && alias->column==token.column && !alias->name.empty())
+                token.text=alias->name;
+        }
+    }
+    // Publish declarations and uses from the same active branches.
     Facts run() {
         if (metal) shaders();
-        else objc();
-        return out.finish();
+        else objc(directives.imports);
+        auto facts=out.finish();
+        if (partial || !directives.gaps.empty()) facts.errors=1;
+        return facts;
     }
 };
 }
 
 namespace ct {
-Facts scan_apple(const File& file) {
-    try { return apple::Scanner(file).run(); }
+// Only the temporary copy loses directives and comments. Keep the original
+// bytes for documentation, plugin augmentation and subsequent source checks.
+Facts scan_apple(File active,const std::vector<std::string>& defines,Syntax* syntax) {
+    try {
+        auto directives=preprocess_apple(active,defines);
+        auto facts=apple::Scanner(active,directives).run();
+        // A syntax-only outline of the original buffer could reintroduce
+        // declarations from inactive branches or rejected function bodies.
+        if (syntax && !facts.errors) syntax->augment(active,facts.nodes);
+        return facts;
+    }
+    catch (const std::invalid_argument&) {}
     catch (const extra::Invalid&) {}
     catch (const symbols::Invalid&) {}
     Facts failed;
-    if (!file.path.ends_with(".metal")) {
-        symbols::Output out(file,"native-objc");
+    if (!active.path.ends_with(".metal")) {
+        symbols::Output out(active,"native-objc");
         auto anchor=out.anchor("objc-file");
-        out.define(anchor,"objc:unit:"+file.path);
+        out.define(anchor,"objc:unit:"+active.path);
         failed=out.finish();
     }
     failed.errors=1;

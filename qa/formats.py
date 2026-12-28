@@ -120,6 +120,208 @@ class Formats(unittest.TestCase):
         self.assertIn(('copy.<<','uses','default'),actual)
         self.assertIn(('Title','links','Child'),actual)
 
+    def test_split_signature(self):
+        """Select one kernel signature and one call while keeping physical coordinates."""
+        shader = """void mps(){}
+void plain(){}
+kernel void pool(int x,
+#ifdef NANO_MPS
+                 int y [[buffer(2)]]) {
+#else
+                 int y [[buffer(3)]], int z) {
+#endif
+#ifdef NANO_MPS
+    /* 😀 */ mps();
+#else
+    plain();
+#endif
+}
+"""
+        self.step({'pool.metal': shader})
+        graph = self.graph()
+        self.assertNotIn('diagnostics', graph['metadata'])
+        self.assertEqual(edges(graph), [('pool(3)', 'calls', 'plain(0)')])
+        self.assertEqual(graph['links'][0]['line'], 12)
+
+        self.snapshot = None
+        self.flags = ['--semantic', '--define', 'NANO_MPS']
+        self.step({'pool.metal': shader})
+        graph = self.graph()
+        self.assertNotIn('diagnostics', graph['metadata'])
+        self.assertEqual(edges(graph), [('pool(2)', 'calls', 'mps(0)')])
+        link = graph['links'][0]
+        self.assertEqual((link['source'], link['line'], link['column']), ('pool.metal:3:13', 10, 14))
+        self.step({'pool.metal': '\n' + shader})
+        self.assertEqual(self.graph()['links'][0]['line'], 11)
+
+    def test_conditional_import_and_selector(self):
+        """Reject an inactive import and malformed method, even outside semantic mode."""
+        self.flags = ['--define', 'FAST']
+        body = """#if defined(__OBJC__) && defined(FAST)
+#import "Good.h"
+#else
+#import "Hidden.h"
+#endif
+@implementation Test
+#ifdef FAST
+- (void)work { [self run]; }
+#else
+- (void)broken { [self ignore; }
+#endif
+- (void)run {}
+@end
+"""
+        self.step({'Good.h': '@interface Good\n@end', 'Hidden.h': '@interface Hidden\n@end', 'x.m': body})
+        graph = self.graph()
+        self.assertNotIn('diagnostics', graph['metadata'])
+        self.assertIn(('-[Test work]', 'calls', '-[Test run]'), edges(graph))
+        imports = [(e['name'], e['line'], e['column']) for e in graph['links'] if e['relation'] == 'includes']
+        self.assertEqual(imports, [('Good.h', 2, 10)])
+
+    def test_broken_declaration(self):
+        """Drop damaged bodies without exporting their calls or suppressing diagnostics."""
+        shader = """void leaf() {}
+kernel void broken() { if (x) { leaf(]; } }
+kernel void tail() { leaf(); }
+void truncated() { leaf();
+"""
+        host = """@implementation Work
+-(void)broken { [self tail; }
+-(void)run { [self tail]; }
+-(void)tail {}
+@end
+"""
+        self.step({'x.metal': shader, 'x.mm': host})
+        graph = self.graph()
+        self.assertEqual(graph['metadata']['diagnostics']['failedFileCount'], 2)
+        self.assertFalse({'broken', 'truncated'} & {n['name'] for n in graph['nodes']})
+        calls = [edge for edge in edges(graph) if edge[1] == 'calls']
+        self.assertCountEqual(calls, [('tail(0)', 'calls', 'leaf(0)'), ('-[Work run]', 'calls', '-[Work tail]')])
+        self.step({'x.mm': None, 'x.metal': 'void leaf() {}\nvoid tail() { leaf(); }'})
+        self.assertNotIn('diagnostics', self.graph()['metadata'])
+
+    def test_uncertain_directive(self):
+        """Unresolved probes silence both arms, while invalid nesting rejects the unit."""
+        probe = '#if EXTERNAL_PROBE(FOO)\nvoid a(){}\n#else\nvoid b(){}\n#endif\nvoid safe(){}'
+        self.step({'probe.metal': probe})
+        self.assertEqual([n['name'] for n in self.graph()['nodes']], ['safe'])
+        self.assertEqual(self.graph()['metadata']['diagnostics']['issues'][0]['code'], 'NATIVE_ANALYSIS')
+        self.step({'probe.metal': 'void unsafe(){}\n#ifdef OPEN\nvoid nested(){}'})
+        self.assertFalse(self.graph()['nodes'])
+        self.assertEqual(self.graph()['metadata']['diagnostics']['failedFileCount'], 1)
+
+    def test_unknown_argument_and_signature(self):
+        """An omitted group cannot turn an argument, parameter or selector into an empty one."""
+        shader = """void leaf() {}
+void leaf(int x) {}
+kernel void test() {
+  leaf(3);
+  leaf(
+#if UNAVAILABLE(A)
+  1
+#else
+  2
+#endif
+  );
+  leaf();
+}
+void broken(
+#if UNAVAILABLE(A)
+int x
+#else
+int y
+#endif
+) {}
+void safe() { leaf(4); }
+"""
+        host = """@implementation Work
+- (void)leaf {}
+- (void)leaf:(int)x {}
+- (void)run {
+  [self leaf:2];
+  [self leaf
+#if PROBE(A)
+    :0
+#else
+    :1
+#endif
+  ];
+  [self leaf];
+}
+- (void)broken
+#if PROBE(A)
+:(int)x
+#else
+:(int)y
+#endif
+{}
+@end
+"""
+        for mode in ([], ['--semantic']):
+            with self.subTest(flags=mode):
+                self.flags = mode
+                self.snapshot = None
+                self.step({'a.metal': shader, 'x.m': host})
+                graph = self.graph()
+                self.assertEqual(graph['metadata']['diagnostics']['failedFileCount'], 2)
+                self.assertNotIn('broken', [node['name'] for node in graph['nodes']])
+                names = {node['id']: node['signature'] for node in graph['nodes']}
+                calls = [(names[link['source']], names[link['target']], link['line'])
+                         for link in graph['links'] if link['relation'] == 'calls']
+                self.assertCountEqual(calls, [('test(0)', 'leaf(1)', 4), ('test(0)', 'leaf(0)', 12),
+                                              ('safe(0)', 'leaf(1)', 21),
+                                              ('-[Work run]', '-[Work leaf:]', 5),
+                                              ('-[Work run]', '-[Work leaf]', 13)])
+
+    def test_unknown_macro_writes(self):
+        """Unknown writes affect conditions and alias chains until a definite define or undef."""
+        shader = """void target() {}
+void old() {}
+#define CALL old
+#define ORIGINAL old
+#define INDIRECT CALL
+#if EXT(A)
+#define FAST 1
+#undef CALL
+#undef ORIGINAL
+#else
+#define FAST 2
+#define CALL target
+#endif
+#ifdef FAST
+kernel void active() {}
+#else
+kernel void impossible() {}
+#endif
+#if !defined(FAST)
+void undefinedFast() {}
+#endif
+#if FAST == 0
+void zero() {}
+#endif
+#ifdef ORIGINAL
+void stale() {}
+#endif
+void safe() { ORIGINAL(); INDIRECT(); target(); }
+#define CALL target
+void restored() { INDIRECT(); }
+#undef FAST
+#ifndef FAST
+void reset() {}
+#endif
+"""
+        for mode in ([], ['--semantic']):
+            with self.subTest(flags=mode):
+                self.flags = mode
+                self.snapshot = None
+                self.step({'macro.metal': shader})
+                graph = self.graph()
+                self.assertEqual(graph['metadata']['diagnostics']['issues'][0]['code'], 'NATIVE_ANALYSIS')
+                names = {n['name'] for n in graph['nodes'] if n['kind'].startswith('metal-')}
+                self.assertEqual(names, {'target', 'old', 'safe', 'restored', 'reset'})
+                self.assertCountEqual(edges(graph), [('safe(0)', 'calls', 'target(0)'),
+                                                     ('restored(0)', 'calls', 'target(0)')])
+
     def test_stages(self):
         """Keep shader stages distinct and avoid choosing between two identical names."""
         self.step({'a.metal':'vertex float v(){return 1;} fragment float f(){return 2;}\n',

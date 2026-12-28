@@ -59,6 +59,17 @@ class Settings(unittest.TestCase):
         self.apply({})
         self.assertEqual(self.stats['reused'],len(files))
 
+    def test_apple_context(self):
+        """Project definitions invalidate Apple declarations until the sources are resubmitted."""
+        sources = {'p.metal': '#if LEVEL == 2\nkernel void draw() {}\n#endif',
+                   'x.m': '@implementation X\n#if LEVEL == 2\n-(void)show {}\n#endif\n@end'}
+        self.apply({'CMakeLists.txt': 'add_compile_definitions(LEVEL=2)', **sources})
+        self.assertTrue({'draw', 'show'} <= set(self.names.values()))
+        change = {'CMakeLists.txt': 'add_compile_definitions(LEVEL=0)'}
+        self.apply(change, fail=True)
+        self.apply({**change, **sources})
+        self.assertFalse({'draw', 'show'} & set(self.names.values()))
+
     def test_cpp_context(self):
         """Changing which list owns a setting must invalidate old preprocessed facts."""
         source = '#ifdef includes\nvoid active(){}\n#endif'

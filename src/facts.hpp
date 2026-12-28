@@ -66,10 +66,11 @@ std::string ir_provider(std::string_view path);
 Facts scan_assembly(const File& file);
 Facts scan_ir(const File& file);
 bool objective_c(const File& file);
-Facts scan_apple(const File& file);
+struct Syntax;
+Facts scan_apple(File active,const std::vector<std::string>& defines={},Syntax* syntax=nullptr);
 // Last resort for opted-in, unregistered paths. Only within-file calls.
 Facts scan_inferred(const File& file);
-Facts scan_extra(const File& file);
+Facts scan_extra(const File& file,const std::vector<std::string>& defines={});
 std::unique_ptr<Resolver> extra_resolver();
 // Returns provider (native-typescript etc.) or empty when unsupported.
 std::string extra_provider(std::string_view path);

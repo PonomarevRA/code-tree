@@ -41,9 +41,9 @@ class LiveComments(unittest.TestCase):
             for path, text in contents.items():
                 self.put(path, text)
             report = self.refresh(dest, *options)
-            # C and C++ replace comments with equal-width spaces before parsing.
+            # The shared C-family preprocessor masks comments with equal-width spaces.
             # Their cached syntax trees already match the edited parser input.
-            hits = sum(path.endswith(('.c', '.cpp')) for path in control)
+            hits = sum(path.startswith(('c/', 'cpp/', 'objc/', 'metal/')) for path in control)
             self.assertEqual(report['hits'], hits)
             self.assertEqual(report['incremental'], len(control) - hits)
             self.assertEqual(report['full'], 0)
@@ -64,6 +64,17 @@ class LiveComments(unittest.TestCase):
         Include cross-file heading links and Helm values in the edited set.
         """
         self.check_edits('yaml toml markdown helm')
+
+    def test_apple_branch_visibility(self):
+        """
+        The syntax outline must not put an inactive kernel back into the graph.
+        """
+        self.put('x.metal', '#ifdef FAST\nkernel void active() {}\n#else\nkernel void hidden() {}\n#endif')
+        self.start('--define', 'FAST')
+        graph = semantic(local.NATIVE, self.base)
+        labels = {node['name'] for node in graph['nodes']}
+        self.assertIn('active', labels)
+        self.assertNotIn('hidden', labels)
 
     def test_apple(self):
         """

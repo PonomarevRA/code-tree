@@ -21,6 +21,7 @@ struct Token {
 };
 
 struct Invalid {};
+struct Unbalanced : Invalid {};
 
 inline bool initial(unsigned char c) {
     return (c>='a' && c<='z') || (c>='A' && c<='Z') || c=='$' || c=='_' || c>=128;
@@ -63,6 +64,7 @@ inline bool cpp_raw_prefix(View before) {
 }
 
 class Lexer {
+    static constexpr Index maxTokens=2*1024*1024;
     View source;
     Language lang;
     Index pos=0;
@@ -173,7 +175,7 @@ class Lexer {
     // A literal boundary keeps adjacent expressions separate without
     // retaining any original template text in the token stream.
     void boundary() {
-        if (tokens.size()>=2*1024*1024) throw Invalid{};
+        if (tokens.size()>=maxTokens) throw Invalid{};
         tokens.push_back({source.substr(pos,1),line,column,none,true});
         step();
     }
@@ -326,24 +328,25 @@ class Lexer {
     }
 
     // Pair delimiters eagerly. A broken pair makes subsequent scope ownership unsafe.
-    void pair(char c) {
+    bool pair(char c) {
         if (c=='(' || c=='{' || c=='[') {
             stack.push_back(tokens.size()-1);
-            return;
+            return true;
         }
-        if (c!=')' && c!='}' && c!=']') return;
-        if (stack.empty()) throw Invalid{};
+        if (c!=')' && c!='}' && c!=']') return true;
+        if (stack.empty()) return false;
         auto index=stack.back();
         stack.pop_back();
         char open=tokens[index].text.front();
         if ((open=='(' && c!=')') || (open=='{' && c!='}') || (open=='[' && c!=']'))
-            throw Invalid{};
+            return false;
         tokens[index].mate=tokens.size()-1;
         tokens.back().mate=index;
+        return true;
     }
 
     // Read a single token. Comments and preprocessor directives emit nothing.
-    void token(unsigned depth=0) {
+    void token(unsigned depth=0,bool* broken=nullptr) {
         char c=at();
         if (c=='`' && (lang==Language::js || lang==Language::ts)) {
             js_template(depth);
@@ -376,19 +379,54 @@ class Lexer {
         else if (starts("::") || starts("=>") || starts("->") || starts(":=") || starts("?."))
             advance(2);
         else step();
-        if (tokens.size()>=2*1024*1024) throw Invalid{};
+        if (tokens.size()>=maxTokens) throw Invalid{};
         t.text=source.substr(start,pos-start);
         tokens.push_back(t);
-        if (!t.literal) pair(c);
+        if (!t.literal && !pair(c)) {
+            if (!broken) throw Unbalanced{};
+            *broken=true;
+        }
     }
 public:
     // An isolated balanced body can start partway through a UTF-16 line.
     Lexer(View input,Language kind,Id row=1,Id col=1):source(input),lang(kind),line(row),column(col) {}
 
+    // Retry an unbalanced C-family file at top-level declaration boundaries.
+    // Count braces independently so a mismatched parenthesis cannot turn the
+    // remainder of a function into top-level code. Lexical failures still abort.
+    std::vector<Token> recover_cpp_declarations() {
+        if (lang!=Language::cpp) throw Invalid{};
+        Index checkpoint=0,braces=0,scanned=0;
+        bool broken=false;
+        while (pos<source.size()) {
+            auto before=tokens.size();
+            token(0,&broken);
+            if (before==tokens.size()) continue;
+            // Discarding a damaged span must not replenish the token budget.
+            if (++scanned>maxTokens) throw Invalid{};
+            if (tokens.back().literal) continue;
+            auto text=tokens.back().text;
+            if (text=="{") ++braces;
+            if (text=="}" && braces) --braces;
+            if (braces) continue;
+
+            // Keep the enclosing Objective-C type if its first method fails.
+            if ((text=="-" || text=="+") && stack.empty() && !broken) checkpoint=before;
+            if (text!="}" && text!=";") continue;
+            if (broken || !stack.empty()) {
+                tokens.resize(checkpoint);
+                stack.clear();
+                broken=false;
+            } else checkpoint=tokens.size();
+        }
+        if (broken || !stack.empty()) tokens.resize(checkpoint);
+        return std::move(tokens);
+    }
+
     // The returned token vector never outlives the input file.
     std::vector<Token> run() {
         while (pos<source.size()) token();
-        if (!stack.empty()) throw Invalid{};
+        if (!stack.empty()) throw Unbalanced{};
         return std::move(tokens);
     }
 };

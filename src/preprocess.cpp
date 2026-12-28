@@ -125,12 +125,13 @@ static String forwarding(View parameters,View replacement) {
     return replacement.empty() ? String(target) : String{};
 }
 
-struct Branch { bool parent,chosen,active,has_else; };
+struct Branch { bool parent,chosen,active,has_else,uncertain; };
 
 class Preprocessor {
     Macros macros;
     std::vector<Branch> branches;
     std::vector<Include> includes;
+    AppleDirectives* apple;
     std::vector<Alias>& aliases;
     Alias pending{};
     std::vector<MacroSignature>* signatures;
@@ -211,40 +212,71 @@ class Preprocessor {
         includes.push_back({String(input.substr(1,end-1)),p.line,p.column,system});
     }
 
-    // An unavailable function-like macro in an evaluated condition leaves the
-    // whole remaining group undecidable. Suppress its else as well as its body.
-    void choose(Branch& b,View kind,View input) {
+    // An unknown arm may change a macro, even if the incoming definition is
+    // known. A subsequent active definition or undef replaces this state.
+    void conditional_definition(View input) {
+        auto name=identifier(input);
+        if (name.empty()) return;
+        if (macros.size()>=65536) invalid();
+        charge(budget,name.size()+64);
+        Macro unknown;
+        unknown.uncertain=true;
+        macros.insert_or_assign(String(name),std::move(unknown));
+    }
+
+    // Keep one boundary for a suppressed group or an uncertain macro use.
+    // Only Apple consumers support partial declarations and need these sites.
+    void gap(size_t offset) {
+        auto point=line.point(offset);
+        charge(budget,16);
+        apple->gaps.emplace_back(point.line,point.column);
+    }
+
+    // Test both macro presence and value against the same environment.
+    Choice condition(View kind,View input) {
+        if (kind=="else") return Choice::on;
+        if (kind=="if" || kind=="elif") return Condition(macros,budget).test(input);
+        auto it=macros.find(single(input));
+        if (it!=macros.end() && it->second.uncertain) return Choice::unknown;
+        bool positive=kind=="ifdef" || kind=="elifdef";
+        return (it!=macros.end())==positive ? Choice::on : Choice::off;
+    }
+
+    // Suppress all remaining alternatives when selection is uncertain.
+    void choose(Branch& b,View kind,View input,size_t hash) {
         b.active=false;
         if (!b.parent || b.chosen) return;
-        if (kind=="if" || kind=="elif") {
-            auto value=Condition(macros,budget).test(input);
-            b.active=value==Choice::on;
-            b.chosen=value!=Choice::off;
-        } else {
-            b.active=kind=="else" || macros.contains(single(input))==(kind=="ifdef" || kind=="elifdef");
-            b.chosen=b.active;
+        auto value=condition(kind,input);
+        if (apple && value==Choice::unknown) {
+            b.uncertain=true;
+            gap(hash);
         }
+        b.active=value==Choice::on;
+        b.chosen=value!=Choice::off;
     }
 
     // In inactive parent scopes only balance controls. A selected arm suppresses
     // all later elif tests, including unsupported code on unreachable branches.
-    void directive(View input) {
+    void directive(View input,size_t hash) {
         auto kind=identifier(input);
         input=trim(input);
         if (kind=="if" || kind=="ifdef" || kind=="ifndef") {
             if (branches.size()>=256) invalid();
-            Branch branch{enabled(),false,false,false};
-            choose(branch,kind,input);
+            bool inherited=!branches.empty() && branches.back().uncertain;
+            Branch branch{enabled(),false,false,false,inherited};
+            choose(branch,kind,input,hash);
             branches.push_back(branch);
         } else if (kind=="else" || kind=="elif" || kind=="elifdef" || kind=="elifndef") {
             if (branches.empty() || branches.back().has_else) invalid();
             auto& b=branches.back();
             b.has_else=kind=="else";
             if (b.has_else && !input.empty()) invalid();
-            choose(b,kind,input);
+            choose(b,kind,input,hash);
         } else if (kind=="endif") {
             if (branches.empty() || !input.empty()) invalid();
             branches.pop_back();
+        } else if (!branches.empty() && branches.back().uncertain) {
+            if (kind=="define" || kind=="undef") conditional_definition(input);
         } else if (enabled()) {
             if (kind=="define") definition(input);
             else if (kind=="undef") {
@@ -255,7 +287,8 @@ class Preprocessor {
                     undefined.emplace(name);
                 }
             }
-            else if (kind=="include") include(input);
+            else if (!apple && kind=="include") include(input);
+            else if (apple && kind=="import" && input.starts_with('"')) include(input);
             else if (kind=="error") invalid();
         }
     }
@@ -280,6 +313,10 @@ class Preprocessor {
             auto it=macros.find(target);
             if (it==macros.end()) break;
             auto& m=it->second;
+            if (m.uncertain) {
+                gap(offset);
+                return;
+            }
             if (depth>=48 || m.alias.empty() || m.alias==target) {
                 target=name;
                 function=false;
@@ -393,12 +430,12 @@ class Preprocessor {
         // A raw literal spanning directive lines would require a second
         // logical-line buffer. Never expose its remainder as ordinary code.
         if (!raw_end.empty()) invalid();
-        directive(text.substr(hash+1));
+        directive(text.substr(hash+1),hash);
         return false;
     }
 public:
-    explicit Preprocessor(std::vector<Alias>& changed,std::vector<MacroSignature>* exported)
-        :aliases(changed),signatures(exported) {}
+    explicit Preprocessor(std::vector<Alias>& changed,std::vector<MacroSignature>* exported,AppleDirectives* forApple=nullptr)
+        :apple(forApple),aliases(changed),signatures(exported) {}
 
     // Command-line definitions default to 1. Bare source #define has an empty
     // replacement list and is still visible to #ifdef.
@@ -450,5 +487,17 @@ std::vector<Include> preprocess(File& file,const std::vector<std::string>& defin
     aliases=std::move(changed);
     if (signatures) *signatures=std::move(declarations);
     return includes;
+}
+
+// Use the same conditional evaluator and source coordinates as C/C++. Explicit
+// build definitions can override the default Objective-C language markers.
+AppleDirectives preprocess_apple(File& file,const std::vector<std::string>& defines) {
+    AppleDirectives result;
+    pp::Preprocessor scanner(result.aliases,nullptr,&result);
+    if (!file.path.ends_with(".metal")) scanner.option("__OBJC__");
+    if (file.path.ends_with(".mm")) scanner.option("__cplusplus");
+    for (const auto& define:defines) scanner.option(define);
+    result.imports=scanner.run(file);
+    return result;
 }
 }

@@ -46,7 +46,7 @@ Project decode(Text data) {
 bool applicable(Text source,Text file,Text family) {
     if (source=="native-typescript" || source=="native-javascript") return family=="native-tsconfig";
     if (source=="native-csharp") return file.ends_with(".csproj");
-    if (source=="native-c" || source=="native-cpp")
+    if (source=="native-c" || source=="native-cpp" || source=="native-metal" || source=="native-objc")
         return file.ends_with(".vcxproj") || file.ends_with("CMakeLists.txt");
     return false;
 }
@@ -105,7 +105,8 @@ void Context::build_index() const {
 Context::Match Context::match(Text path) const {
     if (projects.empty()) return {};
     if (!indexed) build_index();
-    auto language=provider(path);
+    // Only Objective-C .m inputs request project settings. MATLAB bypasses this lookup.
+    auto language=path.ends_with(".m") ? std::string("native-objc") : provider(path);
     const Project* best=nullptr;
     size_t rank=0;
     bool tie=false;
@@ -238,7 +239,10 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
             if (auto pos=name.find('=');pos!=std::string::npos) name.resize(pos);
         facts=scan_csharp(file,symbols,methods,true);
     } else if (language=="native-python") facts=scan_python(file,true);
-    else if (language=="native-c" || language=="native-cpp") {
+    else if (language=="native-objc" || language=="native-metal") {
+        facts=scan_apple(file,symbols,syntax);
+        syntax=nullptr; // The Apple scanner owns the active source used for augmentation.
+    } else if (language=="native-c" || language=="native-cpp") {
         // A sketch implies Arduino presence. An explicit build definition
         // supplies the real version for sketches with numeric version guards.
         if (embedded::sketch(file.path) && std::none_of(symbols.begin(),symbols.end(),[](const auto& s){

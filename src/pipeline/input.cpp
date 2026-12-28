@@ -80,7 +80,7 @@ Facts analyze_native(File& file,const Options& options,const Project& config) {
     if (options.infer && (provider(file.path).empty() || v_source(file))) return scan_inferred(file);
     if (file.path.ends_with(".cs")) return scan_csharp(file,options.defines);
     if (file.path.ends_with(".py")) return scan_python(file);
-    return scan_extra(file);
+    return scan_extra(file,options.defines);
 }
 
 // A primary parser owns its file even if it emits nothing. Augmentation
@@ -204,7 +204,7 @@ std::string family(Text path) {
 // Leave it reusable when only tsconfig paths changed. False positives here
 // merely request a conservative replay of the original file.
 bool uses_settings(const File& file) {
-    if (objective_c(file)) return false;
+    if (file.path.ends_with(".metal") || objective_c(file)) return true;
     auto language=provider(file.path);
     if (language=="native-typescript" || language=="native-javascript")
         return file.text.find("import")!=Text::npos || file.text.find("from")!=Text::npos;

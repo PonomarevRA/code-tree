@@ -2368,8 +2368,8 @@ Facts scan_contextual(const File& file,const Project& project,const std::vector<
     }
 }
 
-// A failed lexical pass discards every partial record from that file.
-Facts scan_extra(const File& file) {
+// Only Apple providers use build definitions outside the semantic C/C++ pass.
+Facts scan_extra(const File& file,const std::vector<std::string>& defines) {
     if (auto language=lisp::provider(file.path); !language.empty()) return lisp::scan(file,std::move(language));
     if (!board_provider(file.path).empty()) return scan_board(file);
     if (!hdl_provider(file.path).empty()) return scan_hdl(file);
@@ -2379,7 +2379,7 @@ Facts scan_extra(const File& file) {
     if (auto provider=ir::listing_provider(file.path); !provider.empty()) return ir::scan_listing(file,provider);
     if (!ir_provider(file.path).empty()) return scan_ir(file);
     if (!document_provider(file.path).empty()) return scan_document(file);
-    if (file.path.ends_with(".metal") || objective_c(file)) return scan_apple(file);
+    if (file.path.ends_with(".metal") || objective_c(file)) return scan_apple(file,defines);
     if (!modern_provider(file.path).empty()) return scan_modern(file);
     if (!scripts_provider(file.path).empty()) return scan_scripts(file);
     if (!markup_provider(file.path).empty()) return scan_markup(file);

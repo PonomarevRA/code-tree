@@ -16,6 +16,7 @@ struct Macro {
     bool unary_constant=false;
     bool declared=false;
     bool identity=false;
+    bool uncertain=false;
 };
 using Macros=std::map<String,Macro,std::less<>>;
 
@@ -106,7 +107,9 @@ class Condition {
             if (!input.starts_with(')')) invalid();
             input.remove_prefix(1);
         }
-        append(macros.contains(name) ? "1" : "0");
+        auto it=macros.find(name);
+        if (it!=macros.end() && it->second.uncertain) append({});
+        else append(it!=macros.end() ? "1" : "0");
     }
 
     // Borrow tokens from the current directive or the immutable macro environment.
@@ -122,7 +125,13 @@ class Condition {
                 if (name=="defined") {
                     input=trim(input);
                     defined(input);
-                } else if (auto it=macros.find(name);it!=macros.end() && !it->second.function) {
+                } else if (auto it=macros.find(name);it!=macros.end() && it->second.uncertain) {
+                    // A conditional definition can denote an object or a function.
+                    // Treat either use as an opaque operand, including through aliases.
+                    input=trim(input);
+                    if (input.starts_with('(')) arguments(input);
+                    append({});
+                } else if (it!=macros.end() && !it->second.function) {
                     expand(it->second.body,depth+1);
                 } else if (trim(input).starts_with('(')) {
                     input=trim(input);
