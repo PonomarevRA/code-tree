@@ -772,6 +772,8 @@ Facts scan_scripts(const File& file) {
     try {
         if (r->lang==scripts::Lang::lua) return scripts::Lua(file,*r).run();
         return scripts::Procedures(file,*r).run();
+    } catch (const SourceFailure& error) {
+        return error.rejected();
     } catch (const scripts::Invalid&) {
         Facts result;
         result.errors=1;

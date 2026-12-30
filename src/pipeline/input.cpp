@@ -3,6 +3,7 @@
 #include "input_summary.hpp"
 #include "v_source.hpp"
 #include "pipeline/scan_pool.hpp"
+#include "pipeline/header_recovery.hpp"
 #include "profile_store.hpp"
 #include "native_tokens.hpp"
 #include "documentation.hpp"
@@ -228,9 +229,11 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
     Keys touched,seeds,changed;
     bool projects_changed=false,csharp_projects_changed=false;
     ScanPool pool(analyze,options);
+    HeaderRecovery recovery;
     auto save=[&](ScanLane& lane) {
         auto unit=store_facts(lane.file,options,spool,lane.digest,lane.facts);
         unit.config=lane.key;
+        recovery.collect(options,lane.file,lane.facts,unit);
         files.at(lane.file.path)=std::move(unit);
         lane.facts={};
         lane.file={};
@@ -284,6 +287,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
             }
             if (options.semantic) changed.insert(family(path));
             if (options.probabilistic) profile::remove(spool,path);
+            if (options.semantic) recovery.changed(path);
             files.erase(old);
             ++stats.deleted;
             continue;
@@ -295,7 +299,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
             // The first PUT names an existing non-project file. No earlier
             // frame can have changed its inherited settings. A second frame
             // expands the directory and restores any skipped projects.
-            if (old->second.fingerprint==digest) continue;
+            if (old->second.fingerprint==digest && !HeaderRecovery::watched(old->second)) continue;
             if (options.semantic) restore_settings(spool);
         }
         Project config;
@@ -303,6 +307,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
         if (contextual) config=spool.context.select(path);
         auto key=contextual?settings(config):0;
         if (old!=files.end() && old->second.fingerprint==digest && old->second.config==key) continue;
+        if (options.semantic && !options.previous.empty()) recovery.changed(path);
         if (options.probabilistic && !project && !(plugin && plugin->parse)) {
             if (provider(path).empty() || v_source(item.file)) profile::replace(spool,item.file);
             else if (path.ends_with(".v")) profile::remove(spool,path);
@@ -323,6 +328,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
         auto facts=analyze(item.file,options,config);
         auto fresh=store_facts(original?*original:item.file,options,spool,digest,facts);
         fresh.config=key;
+        recovery.collect(options,item.file,facts,fresh);
         if (old==files.end()) {
             spool.stable=spool.sameFacts=false;
             spool.reuseProviders=spool.reuseConsumers=false;
@@ -356,8 +362,21 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
         files.insert_or_assign(std::move(item.file.path),std::move(fresh));
     }
     pool.drain(save);
-    if (spool.partial() && (!spool.sameFacts || !spool.stable))
+    if (spool.partial() && (!spool.sameFacts || !spool.stable || recovery.needs_directory()))
         expand_pages(options,files,spool);
+    recovery.finish(files,spool,options,[&](const File& source,Unit& prior,Facts& result) {
+        auto fresh=store_facts(source,options,spool,prior.fingerprint,result);
+        fresh.config=prior.config;
+        fresh.old=prior.old;
+        fresh.directoryEnd=prior.directoryEnd;
+        if (!options.previous.empty()) {
+            spool.stable=spool.sameFacts=false;
+            spool.reuseProviders=spool.reuseConsumers=false;
+            changed.insert("cc");
+            seeds.insert(fresh.provides.begin(),fresh.provides.end());
+        }
+        prior=std::move(fresh);
+    });
     if (files.empty() && options.previous.empty()) throw std::invalid_argument("no supported sources");
     // Ordinal shifts, changed exports and project changes require all reverse
     // dependencies. Otherwise keep the untouched fact blocks compressed.
@@ -380,7 +399,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
                     unit.dirty=true;
                 continue;
             }
-            if (projects_changed && unit.config && unit.config!=settings(spool.context.select(path)))
+            if (projects_changed && unit.config && (unit.config|1)!=settings(spool.context.select(path)))
                 throw std::invalid_argument("supply project frames first and resend affected source: "+path);
             // A new subtype, header or module can resolve an old unknown site.
             auto group=family(path);

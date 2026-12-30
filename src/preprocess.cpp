@@ -1,4 +1,6 @@
 // File-local preprocessing for semantic scans. No compiler, filesystem or process access.
+#include "native_diagnostic.hpp"
+#include "header_flags.hpp"
 #include "preprocess.hpp"
 #include "preprocess_expr.hpp"
 #include <algorithm>
@@ -141,6 +143,103 @@ class Preprocessor {
     String raw_end;
     size_t budget=32*1024*1024;
 
+    HeaderEvidence* evidence=nullptr;
+    static constexpr size_t maxQuoted=128;
+    size_t replayedIncludes=0;
+    bool firstDirective=true,expectGuard=false,guardClosed=false,exportable=true;
+
+    // Inspect even inactive arms: importing another header can make an
+    // otherwise invisible undef or error active. Never infer an empty arm.
+    void inspect_mutations(View kind,View input) {
+        auto& flags=evidence->flags;
+        if (flags.incomplete) return;
+        if (kind=="undef" || kind=="error" || kind=="pragma") {
+            flags.incomplete=true;
+        } else if (kind=="define") {
+            // Invalid text in a disabled branch must not fail the first pass.
+            size_t length=0;
+            while (length<input.size() && part(input[length])) ++length;
+            if (!length || length>1024 || flags.opaque.size()>=4096) flags.incomplete=true;
+            else flags.opaque.emplace(input.substr(0,length));
+        }
+    }
+
+    // Admit only unconditional flags, optionally inside a canonical file
+    // guard. Other conditions could depend on unavailable build settings.
+    void inspect_guard(View kind,View input) {
+        if (!evidence || !evidence->header) return;
+        inspect_mutations(kind,input);
+        if (!exportable) return;
+        auto& guard=evidence->flags.guard;
+        if (firstDirective && kind=="ifndef") {
+            guard=single(input);
+            expectGuard=true;
+        } else if (expectGuard) {
+            exportable=kind=="define" && input==guard;
+            expectGuard=false;
+        } else if (kind=="endif" && !guard.empty() && branches.size()==1) {
+            guardClosed=true;
+        } else if (guardClosed || kind=="undef" || kind.starts_with("if") || kind.starts_with("el")) {
+            exportable=false;
+        }
+        firstDirective=false;
+    }
+
+    // Retry only simple negative presence tests. With an arbitrary condition
+    // a previously short-circuited unknown operand could hide an active error.
+    static std::vector<String> required_flags(View kind,View input) {
+        if (kind=="ifndef") return {String(single(input))};
+        if (kind!="if") return {};
+        std::vector<String> result;
+        while (input.starts_with('!') && result.size()<32) {
+            input.remove_prefix(1);
+            if (identifier(input)!="defined") return {};
+            input=trim(input);
+            bool parens=input.starts_with('(');
+            if (parens) input.remove_prefix(1);
+            auto name=identifier(input);
+            if (name.empty()) return {};
+            result.emplace_back(name);
+            input=trim(input);
+            if (parens) {
+                if (!input.starts_with(')')) return {};
+                input=trim(input.substr(1));
+            }
+            if (input.empty()) return result;
+            if (!input.starts_with("&&")) return {};
+            input=trim(input.substr(2));
+        }
+        return {};
+    }
+
+    // Apply a proved flag at the actual include, respecting prior guard
+    // definitions. A subsequent local undef still wins.
+    void imported(const Include& source) {
+        if (!evidence || evidence->header || source.system) return;
+        if (!evidence->imports) {
+            if (evidence->quoted.size()<maxQuoted) evidence->quoted.push_back(source);
+            else evidence->overflow=true;
+            return;
+        }
+        // A newly activated include was not checked during evidence gathering.
+        if (++replayedIncludes>maxQuoted) invalid();
+        auto match=evidence->imports->find(source.path);
+        if (match==evidence->imports->end()) invalid();
+        const auto& flags=match->second;
+        if (!flags.guard.empty()) {
+            if (auto it=macros.find(flags.guard);it!=macros.end()) {
+                if (it->second.uncertain) invalid();
+                return;
+            }
+            // The guard survives an undef of a flag from this header.
+            // Re-including it must not silently restore the removed flag.
+            define(flags.guard,{});
+        }
+        for (const auto& name:flags.names)
+            if (!macros.contains(name)) define(name,{});
+        for (const auto& name:flags.opaque) conditional_definition(name);
+    }
+
     bool enabled() const { return branches.empty() || branches.back().active; }
 
     // Define names through a shared path for source directives and build flags.
@@ -187,6 +286,7 @@ class Preprocessor {
     void include(View input) {
         auto offset=size_t(input.data()-line.text.data());
         bool literal=input.starts_with('<') || input.starts_with('"');
+        if (!literal && evidence && evidence->imports) invalid();
         for (unsigned depth=0;!input.starts_with('<') && !input.starts_with('"');++depth) {
             if (depth>=48 || input.empty()) invalid();
             auto name=identifier(input);
@@ -210,6 +310,7 @@ class Preprocessor {
         auto p=line.point(offset+literal);
         charge(budget,end+64);
         includes.push_back({String(input.substr(1,end-1)),p.line,p.column,system});
+        if (literal) imported(includes.back());
     }
 
     // An unknown arm may change a macro, even if the incoming definition is
@@ -247,6 +348,9 @@ class Preprocessor {
         b.active=false;
         if (!b.parent || b.chosen) return;
         auto value=condition(kind,input);
+        // Recovery cannot use suppression of an undecidable branch as
+        // evidence that an active error disappeared.
+        if (value==Choice::unknown && evidence && evidence->imports) invalid();
         if (apple && value==Choice::unknown) {
             b.uncertain=true;
             gap(hash);
@@ -260,6 +364,12 @@ class Preprocessor {
     void directive(View input,size_t hash) {
         auto kind=identifier(input);
         input=trim(input);
+        inspect_guard(kind,input);
+        if (evidence && !evidence->header && !evidence->imports && kind!="error") {
+            evidence->required.clear();
+            if (branches.empty() && !evidence->quoted.empty())
+                evidence->required=required_flags(kind,input);
+        }
         if (kind=="if" || kind=="ifdef" || kind=="ifndef") {
             if (branches.size()>=256) invalid();
             bool inherited=!branches.empty() && branches.back().uncertain;
@@ -289,7 +399,10 @@ class Preprocessor {
             }
             else if (!apple && kind=="include") include(input);
             else if (apple && kind=="import" && input.starts_with('"')) include(input);
-            else if (kind=="error") invalid();
+            else if (kind=="error") {
+                auto p=line.point(hash);
+                throw SourceFailure("CPP_ACTIVE_ERROR",p.line,p.column);
+            }
         }
     }
 
@@ -314,6 +427,7 @@ class Preprocessor {
             if (it==macros.end()) break;
             auto& m=it->second;
             if (m.uncertain) {
+                if (!apple) invalid();
                 gap(offset);
                 return;
             }
@@ -447,7 +561,9 @@ public:
     }
 
     // Replace only the temporary, single-file buffer after the pass succeeds.
-    std::vector<Include> run(File& file) {
+    std::vector<Include> run(File& file,HeaderEvidence* context=nullptr) {
+        evidence=context;
+        if (evidence) evidence->header=signatures && header_path(file.path);
         View input=file.text;
         String output;
         output.reserve(input.size());
@@ -459,8 +575,17 @@ public:
         }
         if (!branches.empty() || block || !raw_end.empty()) invalid();
         if (signatures) {
+            if (evidence && evidence->header) {
+                if (!exportable || !guardClosed) evidence->flags.guard.clear();
+                else evidence->flags.opaque.erase(evidence->flags.guard);
+            }
             for (const auto& [name,macro]:macros) {
                 if (!macro.declared) continue;
+                if (exportable && evidence && evidence->header && name!=evidence->flags.guard &&
+                    !macro.function && macro.body.empty()) {
+                    evidence->flags.names.push_back(name);
+                    evidence->flags.opaque.erase(name);
+                }
                 charge(budget,name.size()+48);
                 signatures->push_back({name,macro.identity ? MacroForm::identity : MacroForm::opaque});
             }
@@ -477,16 +602,23 @@ public:
 
 namespace ct {
 // Do not publish partial aliases or a partial transformed file on a rejected scan.
-std::vector<Include> preprocess(File& file,const std::vector<std::string>& defines,std::vector<Alias>& aliases,
-                                std::vector<MacroSignature>* signatures) {
+std::vector<Include> preprocess_headers(File& file,const std::vector<std::string>& defines,std::vector<Alias>& aliases,
+                                        std::vector<MacroSignature>* signatures,HeaderEvidence& evidence) {
     std::vector<Alias> changed;
     std::vector<MacroSignature> declarations;
     pp::Preprocessor scanner(changed,signatures ? &declarations : nullptr);
     for (const auto& define:defines) scanner.option(define);
-    auto includes=scanner.run(file);
+    auto includes=scanner.run(file,&evidence);
     aliases=std::move(changed);
     if (signatures) *signatures=std::move(declarations);
     return includes;
+}
+
+// Existing clients retain the single-file entry point.
+std::vector<Include> preprocess(File& file,const std::vector<std::string>& defines,std::vector<Alias>& aliases,
+                                std::vector<MacroSignature>* signatures) {
+    HeaderEvidence evidence;
+    return preprocess_headers(file,defines,aliases,signatures,evidence);
 }
 
 // Use the same conditional evaluator and source coordinates as C/C++. Explicit

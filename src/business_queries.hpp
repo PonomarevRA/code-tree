@@ -1,32 +1,30 @@
 #pragma once
-#include "business_tokens.hpp"
+#include "business_sql_scope.hpp"
 
 namespace ct::business {
-// A dotted SQL name always keeps its schema. Quoted and dynamically computed
-// names are deliberately unsupported, so a fragment cannot bind by suffix.
-struct SqlName {
-    String label,key;
-    size_t end;
-};
-
-inline SqlName sql_name(const Tokens& ts,size_t i) {
-    SqlName name{{},{},i};
-    if (!ts.word(i)) return name;
-    name.label=ts[i].raw;
-    name.key=ts[i].key;
-    while (ts.at(i+1)=="." && ts.word(i+2)) {
-        i+=2;
-        name.label+="."+String(ts[i].raw);
-        name.key+="."+ts[i].key;
-        if (name.key.size()>4096) throw Invalid{};
-    }
-    name.end=i+1;
-    return name;
-}
-
 class Sql {
     const Tokens& ts;
     Output& out;
+    SqlTables tables;
+    Names exported;
+    bool standalone=false;
+
+    // Independent scripts can create the same table in different databases.
+    // Only standalone DML after an unconditional CREATE can use this evidence.
+    // Routines, views and other files still require an unambiguous catalog key.
+    void relation(Id caller,size_t position,const SqlName& name,bool write) {
+        if (standalone && tables.expired(name.key,position)) return;
+        String prefix=write ? "writes:" : "reads:";
+        auto local=tables.local.find(name.key);
+        if (standalone && local!=tables.local.end() && local->second.id!=UINT32_MAX &&
+            ts.same_session(local->second.position,position)) {
+            String key=prefix+"sql-local:"+out.path()+":"+std::to_string(local->second.id);
+            if (exported.insert(key).second) out.declare(local->second.id,key);
+            out.site(caller,ts[position],name.label,key);
+        } else {
+            out.site(caller,ts[position],name.label,prefix+"sql:"+name.key);
+        }
+    }
 
     // Semicolons inside a balanced procedural body do not end CREATE.
     size_t boundary(size_t i,bool routine) const {
@@ -108,7 +106,7 @@ class Sql {
             if (!ts.word(start)) break;
             auto name=sql_name(ts,start);
             if (wrapped && ts.at(name.end)!=")") break;
-            out.site(caller,ts[start],name.label,"writes:sql:"+name.key);
+            relation(caller,start,name,true);
             start=name.end;
             if (wrapped || (!only && ts.at(start)=="*")) ++start;
             if (ts.at(start)!=",") break;
@@ -167,8 +165,7 @@ class Sql {
                         out.site(caller,ts[start],name.label,"sql:exec:"+name.key);
                     }
                 } else if (!hidden(scopes,name.key)) {
-                    String prefix=write ? "writes:sql:" : "reads:sql:";
-                    out.site(caller,ts[start],name.label,prefix+name.key);
+                    relation(caller,start,name,write);
                 }
                 continue;
             }
@@ -187,12 +184,14 @@ class Sql {
         if ((ts.at(i)=="local" || ts.at(i)=="global") &&
             (ts.at(i+1)=="temp" || ts.at(i+1)=="temporary")) ++i;
         if (ts.at(i)=="unlogged" && ts.at(i+1)=="table") ++i;
-        if (ts.at(i)=="temp" || ts.at(i)=="temporary" || ts.at(i)=="materialized") ++i;
+        bool temporary=ts.at(i)=="temp" || ts.at(i)=="temporary";
+        if (temporary || ts.at(i)=="materialized") ++i;
         auto kind=ts.at(i++);
         if (kind=="proc") kind="procedure";
         bool routine=kind=="procedure" || kind=="function";
         if (!routine && kind!="view" && kind!="table") return boundary(i,false);
-        if (ts.at(i)=="if" && ts.at(i+1)=="not" && ts.at(i+2)=="exists") i+=3;
+        bool conditional=ts.at(i)=="if" && ts.at(i+1)=="not" && ts.at(i+2)=="exists";
+        if (conditional) i+=3;
         if (!ts.word(i)) return boundary(i,routine);
         auto name=sql_name(ts,i);
         Id id=out.node(ts[i],name.label,kind);
@@ -215,22 +214,30 @@ class Sql {
                    ts.at(begin)!="return" && ts.at(begin)!="is") begin=ts.next(begin);
         }
         if (begin<end) references(id,begin,end);
+        if (kind=="table") tables.define(name,i,id,end,temporary,conditional);
         return end;
     }
 public:
-    Sql(const Tokens& input,Output& result):ts(input),out(result) {}
+    Sql(const Tokens& input,Output& result):ts(input),out(result),tables(input) {}
 
     // Standalone DML receives a physical query node instead of a fictitious routine.
     void run() {
         static const Names statements{"select","with","insert","update","delete","merge",
                                        "truncate","call","exec","execute"};
         for (size_t i=0;i<ts.size();) {
+            tables.advance(i);
             if (ts.at(i)=="create") i=create(i+1)+1;
             else {
                 size_t end=boundary(i,false);
                 if (statements.contains(ts[i].key)) {
-                    Id id=out.node(ts[i],ts[i].raw,"query");
+                    // Keep existing SQL occurrence numbers stable as psql
+                    // exposes additional queries. Never include connection data.
+                    String signature;
+                    if (ts.follows_client(i)) signature="psql "+ts[i].key;
+                    Id id=out.node(ts[i],ts[i].raw,"query",signature);
+                    standalone=true;
                     references(id,i,end);
+                    standalone=false;
                 }
                 i=end+1;
             }

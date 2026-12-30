@@ -1,3 +1,4 @@
+#include "native_diagnostic.hpp"
 #include "documents.hpp"
 #include "regex.hpp"
 
@@ -261,6 +262,8 @@ Facts scan_document(const File& file) {
             documents::xml_queries(file,out,kind);
         else documents::helm(file,out);
         return out.finish();
+    } catch (const SourceFailure& error) {
+        return error.rejected();
     } catch (const symbols::Invalid&) {
         Facts failed;
         failed.errors=1;

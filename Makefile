@@ -245,6 +245,8 @@ test: all test-io test-languages test-redundancy test-motifs test-proof-slice $(
 	python3 -B qa/blocks.py $(OUT)/code-tree 1536 > $(OUT)/pages.json
 	python3 -B qa/modern.py $(OUT)/code-tree
 	python3 -B qa/scripts.py $(OUT)/code-tree
+	python3 -B qa/perl_literals.py $(OUT)/code-tree
+	python3 -B qa/psql_xml.py $(OUT)/code-tree
 	python3 -B qa/markup.py $(OUT)/code-tree
 	python3 -B qa/business.py $(OUT)/code-tree
 	python3 -B qa/stream.py $(OUT)/code-tree

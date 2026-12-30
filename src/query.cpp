@@ -4,7 +4,6 @@
 #include <cwctype>
 #include <ostream>
 #include <sstream>
-#include <unordered_map>
 #include <unordered_set>
 
 namespace ct {
@@ -130,10 +129,16 @@ struct PathStep {
 
 // First arrival fixes both the predecessor and the exact parallel site.
 // Follow queue indices so reverse steps never change the underlying edge.
-std::vector<Id> route(const std::vector<PathStep>& queue) {
+std::vector<Id> route(const std::vector<PathStep>& queue,std::vector<Call>* witnesses) {
     std::vector<Id> slots(queue.back().depth);
-    for (size_t i=queue.size()-1;i!=0;i=queue[i].parent)
-        slots[queue[i].depth-1]=queue[i].slot;
+    std::vector<Call> path;
+    if (witnesses) path.resize(slots.size());
+    for (size_t i=queue.size()-1;i!=0;i=queue[i].parent) {
+        auto index=queue[i].depth-1;
+        slots[index]=queue[i].slot;
+        if (witnesses) path[index]=(*witnesses)[i-1];
+    }
+    if (witnesses) *witnesses=std::move(path);
     return slots;
 }
 
@@ -213,13 +218,41 @@ void rows(std::ostream& out,const Snapshot& s, Text command,Text key,size_t limi
     out << R"(],"truncated":)" << (count>limit ? "true" : "false") << '}';
 }
 
+// A bitmap keeps wide walks contiguous. Avoid clearing it for tiny budgets
+// or large snapshots: cap it at 64 KiB and one cache line per possible probe.
+// The queue alone determines discovery order and predecessor selection.
+class PathVisits {
+    size_t words;
+    Id start;
+    std::vector<uint64_t> bits;
+    std::unordered_set<Id> sparse;
+public:
+    PathVisits(Id nodes,Id start,size_t probes):words(1+(nodes-1)/64),start(start) {
+        if (words>8192 || (words+7)/8>probes) words=0;
+    }
+
+    // Keep malformed endpoints on the legacy path, where graph.node checks
+    // them on dequeue. An invalid edge must never index beyond the bitmap.
+    bool first(Id id) {
+        if (id==start) return false;
+        if (id/64>=words) return sparse.insert(id).second;
+        if (bits.empty()) bits.resize(words);
+        auto& word=bits[id/64];
+        uint64_t mask=uint64_t{1}<<(id%64);
+        if (word&mask) return false;
+        word|=mask;
+        return true;
+    }
+};
+
 // Keep the original call for each first arrival so writing a bounded route
 // never has to reopen a site after the traversal has spent its last probe.
 struct PathScan {
     pages::Counts counts;
     size_t maxSites;
     bool exhausted=false;
-    std::unordered_map<Id,Call> witnesses;
+    // Queue entry i > 0 owns witnesses[i-1]. On success only the route remains.
+    std::vector<Call> witnesses;
 };
 
 // Share the same queue, seen set and predecessor selection with legacy
@@ -228,7 +261,8 @@ PathResult walk(const Snapshot& graph,Id start,Id goal,PathRequest request,PathS
     if (start>=graph.size() || goal>=graph.size())
         throw std::invalid_argument("invalid path endpoint");
     if (start==goal) return {PathStatus::found,0,{}};
-    std::unordered_set<Id> seen{start};
+    size_t probes=scan ? std::min(request.budget,scan->maxSites) : request.budget;
+    PathVisits seen(graph.size(),start,probes);
     std::vector<PathStep> queue{{start,unknown,0,0}};
     size_t examined=0;
     for (size_t i=0;i<queue.size();++i) {
@@ -249,13 +283,13 @@ PathResult walk(const Snapshot& graph,Id start,Id goal,PathRequest request,PathS
             if (examined==request.budget) return {PathStatus::budget_exhausted,examined,{}};
             ++examined;
             Id next=reverse ? call.source : call.target;
-            if (!seen.insert(next).second) continue;
+            if (!seen.first(next)) continue;
             // All vertices within the cap are already known when this level
             // is dequeued. A cycle or leaf alone does not truncate a search.
             if (current.depth==request.depth) return {PathStatus::depth_exhausted,examined,{}};
             queue.push_back({next,slot,i,current.depth+1});
-            if (scan) scan->witnesses.emplace(slot,call);
-            if (next==goal) return {PathStatus::found,examined,route(queue)};
+            if (scan) scan->witnesses.push_back(call);
+            if (next==goal) return {PathStatus::found,examined,route(queue,scan ? &scan->witnesses : nullptr)};
         }
     }
     return {PathStatus::no_path,examined,{}};
@@ -339,7 +373,7 @@ void path_page(const Snapshot& graph,Id start,Id goal,PathRequest request,QueryP
     for (Id i=at.offset;i<result.slots.size();++i) {
         std::ostringstream entry;
         if (i!=at.offset) entry<<',';
-        edge(entry,graph,scan.witnesses.at(result.slots[i]));
+        edge(entry,graph,scan.witnesses.at(i));
         pages::Position following;
         if (i+1<result.slots.size()) following={0,i+1};
         if (!page.append(entry.str(),"]",following,scan.counts)) return page.emit(out,scan.counts,"bytes");

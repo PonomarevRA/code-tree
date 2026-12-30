@@ -16,7 +16,7 @@
   author  = {{PonomarevRA}},
   title   = {{Code Tree}: Incremental code graphs for multilingual static analysis},
   year    = {2026},
-  version = {0.1.5},
+  version = {0.1.6},
   url     = {https://github.com/PonomarevRA/code-tree}
 }
 ```

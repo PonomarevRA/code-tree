@@ -1,6 +1,7 @@
 #include "languages/plugins.hpp"
 #include "contracts/solc.hpp"
 #include "release.hpp"
+#include "header_flags.hpp"
 #include "fragments/request.hpp"
 #include <optional>
 #include "structure_flags.hpp"
@@ -463,6 +464,9 @@ int main(int argc,char** argv) {
         else execute(std::vector<ct::Text>(argv+1,argv+argc));
         std::cout.flush();
         return std::cout ? 0 : 1;
+    } catch (const ct::ReplayRequired& e) {
+        std::cerr << "code-tree: " << e.what() << '\n';
+        return argc>1 && ct::Text(argv[1])=="update" ? 75 : 1;
     } catch (const std::exception& e) {
         std::cerr << "code-tree: " << e.what() << '\n';
         return 1;

@@ -1,6 +1,8 @@
 #pragma once
+#include "native_diagnostic.hpp"
 #include "facts.hpp"
 #include "wire.hpp"
+#include "business_psql.hpp"
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
@@ -51,6 +53,10 @@ class Tokens {
     size_t pos=0;
     Id line,column;
     bool sqlscript=false;
+    Psql psql;
+    std::vector<size_t> reconnects;
+    std::vector<size_t> database_changes;
+    std::vector<size_t> client_statements;
     std::vector<Token> items;
     std::vector<size_t> stack;
 
@@ -99,6 +105,7 @@ class Tokens {
     // Strings inside a multiline BSL query have their delimiters doubled.
     // GraphQL supports triple quotes. ABAP templates stay opaque.
     void quoted(View marker,bool escaped=false) {
+        Id row=line,col=column;
         advance(marker.size());
         while (pos<source.size()) {
             if (starts(marker)) {
@@ -110,7 +117,7 @@ class Tokens {
                 step();
             }
         }
-        throw Invalid{};
+        throw SourceFailure("UNTERMINATED_LITERAL",row,col);
     }
 
     // ABAP templates can contain expressions with nested templates and quotes.
@@ -156,19 +163,50 @@ class Tokens {
         auto& k=token.key;
         if (k=="(" || k=="[" || k=="{") stack.push_back(items.size());
         if (k==")" || k=="]" || k=="}") {
-            if (stack.empty()) throw Invalid{};
+            if (stack.empty()) throw SourceFailure("UNMATCHED_DELIMITER",token.line,token.column);
             auto& head=items[stack.back()];
             if ((k==")" && head.key!="(") || (k=="]" && head.key!="[") ||
-                (k=="}" && head.key!="{")) throw Invalid{};
+                (k=="}" && head.key!="{")) throw SourceFailure("UNMATCHED_DELIMITER",token.line,token.column);
             head.close=items.size();
             stack.pop_back();
         }
         items.push_back(std::move(token));
     }
 
-    // Only actual identifiers can become labels. Numeric text is never interned.
-    void token() {
+    // During the psql probe consume lexical regions but never emit facts
+    // or validate brackets in a branch whose reachability is not yet known.
+    void token(bool probe=false) {
         if (trivia()) return;
+        if (mode==Dialect::sql && ch()=='\\') {
+            // Only a connection change between the two statements affects a
+            // local binding. Keep token boundaries even for consumed commands.
+            if (!probe && (psql.active() || psql.uncertain()) &&
+                pos+1<source.size() && source[pos+1]=='c') {
+                auto command=source.substr(pos+1);
+                command=command.substr(0,command.find_first_of(" \t\r\n\\"));
+                if (command=="c" || command=="connect") {
+                    reconnects.push_back(items.size());
+                    auto arg=source.substr(pos+1+command.size());
+                    arg=arg.substr(0,arg.find_first_of("\r\n\\"));
+                    auto first=arg.find_first_not_of(" \t");
+                    if (first!=View::npos && (arg[first]!='-' ||
+                        (first+1<arg.size() && arg[first+1]!=' ' && arg[first+1]!='\t')))
+                        database_changes.push_back(items.size());
+                }
+            }
+            size_t bytes=psql.command(source.substr(pos),probe);
+            if (!bytes && !probe && (items.empty() || items.back().key==";")) {
+                bytes=psql.standalone(source.substr(pos));
+                if (bytes) client_statements.push_back(items.size());
+            }
+            if (psql.depth()>256) throw Invalid{};
+            if (bytes) {
+                if (psql.boundary() && stack.empty() && !items.empty() && items.back().key!=";")
+                    add({";",";",line,column});
+                advance(bytes);
+                return;
+            }
+        }
         size_t start=pos;
         Token t{{},{},line,column};
         if (letter(ch())) {
@@ -190,6 +228,13 @@ class Tokens {
         } else if (starts("...")) advance(3);
         else if (starts("->") || starts("=>") || starts("::")) advance(2);
         else step();
+        if (probe) return;
+        // Skip brackets and DDL in inactive branches only after recognizing
+        // opaque SQL strings, comments and dollar-quoted procedure bodies.
+        // A dynamic guard around SQL cannot prove which facts are valid.
+        // Unknown branches with only meta-commands produce no SQL tokens.
+        if (psql.uncertain()) throw Invalid{};
+        if (!psql.active()) return;
         t.raw=source.substr(start,pos-start);
         if (!t.literal) t.key=mode==Dialect::graphql ? String(t.raw) : fold(t.raw);
         if (mode==Dialect::abap && t.word) {
@@ -201,8 +246,33 @@ class Tokens {
 public:
     Tokens(View input,Dialect kind,Id row=1,Id col=1)
         :source(input),mode(kind),line(row),column(col) {
+        // A nested literal can switch on psql semantics under an earlier
+        // dynamic guard. Look ahead only on candidates, up to that literal.
+        if (kind==Dialect::sql && input.find("\\if")!=none) {
+            while (pos<source.size() && !psql.has_literal()) token(true);
+            pos=0;
+            line=row;
+            column=col;
+        }
         while (pos<source.size()) token();
-        if (!stack.empty()) throw Invalid{};
+        if (psql.nested()) throw SourceFailure("PSQL_UNCLOSED_IF",line,column);
+        if (!stack.empty()) {
+            const auto& open=items[stack.back()];
+            throw SourceFailure("UNMATCHED_DELIMITER",open.line,open.column);
+        }
+    }
+    bool same_session(size_t start,size_t at) const {
+        auto next=std::upper_bound(reconnects.begin(),reconnects.end(),start);
+        return next==reconnects.end() || *next>at;
+    }
+    // A reconnect using the prior database name still loses temporary tables.
+    bool same_database(size_t start,size_t at) const {
+        auto next=std::upper_bound(database_changes.begin(),database_changes.end(),start);
+        return next==database_changes.end() || *next>at;
+    }
+    // A query directly following a client command has its own signature family.
+    bool follows_client(size_t index) const {
+        return std::binary_search(client_statements.begin(),client_statements.end(),index);
     }
     size_t size() const { return items.size(); }
     const Token& operator[](size_t i) const { return items.at(i); }
@@ -252,10 +322,11 @@ public:
     const String& path() const { return file.path; }
 
     // Anchor every declaration at a unique physical position.
-    Id node(const Token& t,View name,View kind) {
-        charge(name.size()*2+file.path.size()+96);
+    Id node(const Token& t,View name,View kind,View signature={}) {
+        if (signature.empty()) signature=name;
+        charge(name.size()+signature.size()+file.path.size()+96);
         Id id=Id(facts.nodes.size());
-        facts.nodes.push_back({file.path,t.line,t.column,String(name),String(kind),String(name),provider});
+        facts.nodes.push_back({file.path,t.line,t.column,String(name),String(kind),String(signature),provider});
         return id;
     }
 

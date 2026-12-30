@@ -98,6 +98,25 @@ class DependencyScope {
         }
     }
 
+    // Each candidate enters pending once, even for overlapping postings.
+    // A lazy summary reconstructs exactly unit.count nodes. Reserve that
+    // known cost for the entire new frontier before decoding its first file.
+    // Keep direct providers in selected, but drop them from the queue if
+    // their language has no transitive discovery pass.
+    bool admit(const Entries& entries,size_t& checked,size_t& budget) {
+        for (size_t i=checked;i<pending.size();++i) {
+            auto& [path,unit]=*entries.at(pending[i]);
+            if (!typed_provider(path) && !path.ends_with(".rt") && !path.ends_with(".lean")) continue;
+            pending[checked++]=pending[i];
+            if (unit.dirty || !unit.lazy) continue;
+            size_t bytes=sizeof(Node)+path.size();
+            if (unit.count>budget/bytes) return false;
+            budget-=unit.count*bytes;
+        }
+        pending.resize(checked);
+        return true;
+    }
+
 public:
     DependencyScope(Spool& spool,Activity& stats,std::set<Id>& selected):
         spool(spool),stats(stats),selected(selected),pending(selected.begin(),selected.end()) {}
@@ -114,24 +133,27 @@ public:
             for (auto& [id,facts]:dirty)
                 if (typed_provider(entries.at(id)->first)) accesses(facts);
         }
-        size_t budget=16u<<20;
+        size_t budget=16u<<20,checked=0;
         for (size_t i=0;i<pending.size();++i) {
+            // No posting can add another file. Stream the remaining summaries
+            // in ordinal order during registration instead of retaining them.
+            if (selected.size()==entries.size()) return true;
+            if (checked<pending.size() && !admit(entries,checked,budget)) return false;
+            if (i==pending.size()) break;
             Id id=pending[i];
             auto& entry=*entries.at(id);
-            bool lean=entry.first.ends_with(".lean");
-            if (!typed_provider(entry.first) && !entry.first.ends_with(".rt") && !lean) continue;
             const Facts* facts;
             if (entry.second.dirty) facts=&dirty.at(id);
             else {
                 facts=&loaded.emplace(id,read(entry)).first->second;
                 size_t cost=facts->objects.size()+facts->declarations.size()+facts->modules.size();
-                cost+=facts->nodes.size()*(sizeof(Node)+entry.first.size());
+                if (!entry.second.lazy) cost+=facts->nodes.size()*(sizeof(Node)+entry.first.size());
                 if (cost>budget) return false;
                 budget-=cost;
             }
             // A Lean name can be exported by an indirect import. Collect
             // every possible provider before the binder checks visibility.
-            if (lean) {
+            if (entry.first.ends_with(".lean")) {
                 for (const auto& node:facts->nodes)
                     if (node.kind=="lean-import") follow("includes:lean:"+node.name);
                 continue;

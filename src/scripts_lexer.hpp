@@ -1,5 +1,7 @@
 #pragma once
+#include "native_diagnostic.hpp"
 #include "facts.hpp"
+#include "scripts_perl.hpp"
 #include <algorithm>
 #include <string_view>
 
@@ -156,6 +158,7 @@ class Lexer {
 
     // Literal tokens remain opaque, including interpolations and embedded commands.
     void quoted() {
+        Id row=line,col=column;
         char c=at();
         if ((lang==Lang::gd || lang==Lang::elixir) && at(1)==c && at(2)==c) {
             advance(3);
@@ -174,7 +177,7 @@ class Lexer {
                 step();
             }
         }
-        throw Invalid{};
+        throw SourceFailure("UNTERMINATED_LITERAL",row,col);
     }
 
     // Luau permits another interpolated string inside a placeholder. Keep
@@ -198,6 +201,85 @@ class Lexer {
             }
         }
         throw Invalid{};
+    }
+
+    View previous(size_t n=1) const { return out.size()<n ? View{} : out[out.size()-n].text; }
+
+    struct HereDoc { View marker; bool indented; };
+    std::vector<HereDoc> pending;
+
+    // A heredoc starts on the next physical line. Arguments and closing
+    // parentheses after the marker still belong to the current expression.
+    bool heredoc() {
+        // 1<<BITS and $count<<width() are shifts, while print $fh <<EOF
+        // introduces a body after the output handle.
+        View left=previous();
+        if (left==")" || left=="]" || (left.size()==1 && digit(left.front()))) return false;
+        if (previous(2)=="$" && previous(3)!="print" && previous(3)!="printf") return false;
+        if (!out.empty() && out.back().literal) return false;
+        if (left=="}") {
+            // A closed hash subscript is a value. A braced file handle
+            // immediately after print/printf can still precede a heredoc.
+            auto open=out.back().mate;
+            if (!open || (out[open-1].text!="print" && out[open-1].text!="printf")) return false;
+        }
+        bool indent=at(2)=='~';
+        size_t n=indent ? 3 : 2;
+        size_t begin=n;
+        while (at(n)==' ' || at(n)=='\t') ++n;
+        char quote=at(n);
+        View marker;
+        if (quote=='\'' || quote=='"' || quote=='`') {
+            begin=++n;
+            while (at(n)!=quote) {
+                if (!at(n) || at(n)=='\n' || at(n)=='\r' || n-begin>=1024) throw Invalid{};
+                ++n;
+            }
+            marker=input.substr(pos+begin,n-begin);
+            ++n;
+        } else {
+            if (begin!=n || !alpha(at(n))) return false;
+            while (alpha(at(n)) || digit(at(n))) ++n;
+            if (n-begin>1024) throw Invalid{};
+            marker=input.substr(pos+begin,n-begin);
+        }
+        pending.push_back({marker,indent});
+        advance(n);
+        return true;
+    }
+
+    // Consume queued bodies in declaration order, on whole-line boundaries.
+    void bodies() {
+        for (auto [marker,indent]:pending) {
+            for (;;) {
+                step();
+                if (indent) while (at()==' ' || at()=='\t') step();
+                size_t start=pos;
+                skip_line();
+                if (input.substr(start,pos-start)==marker) break;
+            }
+        }
+        pending.clear();
+    }
+
+    // Reuse the main scanner for CRLF normalization and UTF-16 columns.
+    bool perl_literal(size_t length) {
+        if (length==none) throw Invalid{};
+        size_t end=pos+length;
+        while (pos<end) step();
+        return length!=0;
+    }
+
+    // Treat punctuation scalars as values before '#' or a quote starts a new
+    // token, or an operator-like name such as $! makes division look like a match.
+    bool perl_symbol() {
+        constexpr View punctuation=R"perl(#]"'!+&?~|=-*)perl";
+        if (at()=='$' && punctuation.find(at(1))!=none) return perl_literal(2);
+        if (starts("<<")) return heredoc();
+        if (at()!='/') return false;
+        if (!perl::match_position(previous(),previous(2))) return false;
+        View tail=input.substr(pos);
+        return perl_literal(perl::modifiers(tail,perl::part(tail,0,'/')));
     }
 
     // Recognize language-specific word characters only in identifiers.
@@ -224,7 +306,8 @@ class Lexer {
         if (!token.literal && text.size()==1) {
             auto i=View(")]}").find(text[0]);
             if (i!=none) {
-                if (open.empty() || out[open.back()].text[0]!=View("([{")[i]) throw Invalid{};
+                if (open.empty() || out[open.back()].text[0]!=View("([{")[i])
+                    throw SourceFailure("UNMATCHED_DELIMITER",token.line,token.column);
                 token.mate=open.back();
                 out[open.back()].mate=out.size();
                 open.pop_back();
@@ -238,11 +321,13 @@ public:
     // The source buffer is borrowed only for this scan. No literal is copied into a node.
     std::vector<Token> run() {
         while (pos<input.size()) {
+            if (!pending.empty() && newline()) { bodies(); continue; }
             if (newline() || at()==' ' || at()=='\t' || at()=='\f') { step(); continue; }
             if (comment()) continue;
             size_t start=pos;
             Token t{{},line,column,false,false};
-            if (lang==Lang::lua && at()=='`') {
+            if (lang==Lang::perl && perl_symbol()) t.literal=true;
+            else if (lang==Lang::lua && at()=='`') {
                 interpolated();
                 t.literal=true;
             } else if (lang==Lang::lua && long_bracket()) t.literal=true;
@@ -262,6 +347,12 @@ public:
                 while (continuation()) step();
                 if (ruby_writer()) step();
                 if (pos-start>1024) throw Invalid{};
+                if (lang==Lang::perl) {
+                    View op=input.substr(start,pos-start);
+                    size_t length=perl::quoted(op,input.substr(pos),previous(),previous(2));
+                    t.literal=perl_literal(length);
+                    t.identifier=!t.literal;
+                }
             } else if (lang==Lang::ruby && (starts("=~") || starts("=>"))) {
                 // Joining only adjacent bytes keeps "= ~value" an assignment.
                 advance(2);
@@ -270,7 +361,11 @@ public:
             t.text=input.substr(start,pos-start);
             push(t);
         }
-        if (!open.empty()) throw Invalid{};
+        if (!pending.empty()) throw SourceFailure("UNTERMINATED_HEREDOC",line,column);
+        if (!open.empty()) {
+            const auto& token=out[open.back()];
+            throw SourceFailure("UNMATCHED_DELIMITER",token.line,token.column);
+        }
         return std::move(out);
     }
 };

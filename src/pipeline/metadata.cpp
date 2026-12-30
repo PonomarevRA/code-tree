@@ -44,12 +44,18 @@ struct Diagnostics {
         issues<<R"({"path":)"<<quote(path)<<R"(,"provider":)"<<quote(language)
               <<R"(,"code":)"<<quote(python?"PYTHON_ANALYSIS":"NATIVE_ANALYSIS")
               <<R"(,"count":)"<<unit.errors;
+        auto facts=unit.lazy?declarations_only(path,unit,*spool.graph):unpack(path,spool.load(unit.slice));
         if (python) {
-            auto facts=unit.lazy?declarations_only(path,unit,*spool.graph):unpack(path,spool.load(unit.slice));
             Text data=facts.declarations;
             if (data.starts_with("PYE1") && data.size()==12) {
                 Reader location{data.substr(4)};
                 issues<<R"(,"line":)"<<location.number()<<R"(,"column":)"<<location.number();
+            }
+        } else if (!facts.modules.empty()) {
+            Reader record{facts.modules};
+            if (record.text()=="diagnostic-v1") {
+                issues<<R"(,"reason":)"<<quote(record.text());
+                issues<<R"(,"line":)"<<record.number()<<R"(,"column":)"<<record.number();
             }
         }
         issues<<'}';

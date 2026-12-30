@@ -1,4 +1,5 @@
 #pragma once
+#include "native_diagnostic.hpp"
 #include "symbols.hpp"
 #include <algorithm>
 
@@ -56,11 +57,13 @@ class Lexer {
         }
     }
     void literal() {
+        auto start=p;
         char c=peek();
         size_t width=(c==peek(1) && c==peek(2)) ? 3 : 1;
         auto marker=text.substr(offset,width);
         skip(width);
         while (!starts(marker)) {
+            if (!peek()) throw SourceFailure("UNTERMINATED_LITERAL",start.line,start.column);
             if (peek()=='\\' && c!='`') step();
             step();
         }

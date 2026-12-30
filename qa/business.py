@@ -151,6 +151,69 @@ WRITE 'MARKER( )'. " MARKER( )
         self.no_marker()
         self.assertEqual(self.step({'defs.sql': None}), {('reads', 'app.active'): 1})
 
+    def test_sql_independent_scripts(self):
+        """A new copy cannot steal the earlier script's DML. A third file remains ambiguous."""
+        create = 'CREATE TABLE 計算機 (id int);'
+        body = create + 'INSERT INTO 計算機 VALUES(1); SELECT * FROM 計算機;'
+        self.assertEqual(self.step({'a.sql': body}), {('writes', '計算機'): 1, ('reads', '計算機'): 1})
+        self.assertEqual(self.step({'b.sql': body, 'c.sql': 'SELECT * FROM 計算機;'}),
+                         {('writes', '計算機'): 2, ('reads', '計算機'): 2})
+        nodes = {n['id']: n for n in self.graph['nodes']}
+        for edge in self.graph['links']:
+            self.assertEqual(nodes[edge['source']]['file'], nodes[edge['target']]['file'])
+        for suffix in ('DROP TABLE 計算機;', 'ROLLBACK;', 'ABORT;', "PREPARE TRANSACTION 'x';", create,
+                       '\n\\if true\n\\endif\n\\connect other\n', '\n\\if true\n\\endif\n\\c other\n'):
+            self.assertEqual(self.step({'b.sql': create + suffix + 'SELECT * FROM 計算機;'}),
+                             {('writes', '計算機'): 1, ('reads', '計算機'): 1})
+        skipped = '\n\\if false\n\\connect other\n\\endif\n'
+        self.assertEqual(self.step({'b.sql': create + skipped + 'SELECT * FROM 計算機;'}),
+                         {('writes', '計算機'): 1, ('reads', '計算機'): 2})
+        temp = 'BEGIN; CREATE TEMP TABLE 計算機 (a int) ON COMMIT DROP; SELECT * FROM 計算機;'
+        self.assertEqual(self.step({'b.sql': temp + 'COMMIT; SELECT * FROM 計算機;'}),
+                         {('writes', '計算機'): 1, ('reads', '計算機'): 2})
+        for script, reads in [(create + 'BEGIN;', 2), ('BEGIN;' + create, 1)]:
+            self.assertEqual(self.step({'b.sql': script + "PREPARE TRANSACTION 'x'; SELECT * FROM 計算機;"}),
+                             {('writes', '計算機'): 1, ('reads', '計算機'): reads})
+
+    def test_unavailable_single_table(self):
+        """A unique catalog target must not revive an expired local table."""
+        create = 'CREATE TABLE sample(id int);\n'
+        read = 'SELECT * FROM sample;\n'
+        for begin, end in [('', 'DROP TABLE sample;'), ('', 'DROP TABLE IF EXISTS x, sample;'),
+                           ('BEGIN;', 'ABORT;'), ('BEGIN;', 'ROLLBACK;'),
+                           ('BEGIN;', "PREPARE TRANSACTION 'work';"),
+                           ('', '\\if true\n\\connect other\n\\endif')]:
+            with self.subTest(end=end):
+                script = begin + create + read + end + '\n' + read + 'UPDATE sample SET id=0;'
+                self.assertEqual(self.step({'a.sql': script}), {('reads', 'sample'): 1})
+        temp = 'BEGIN; CREATE TEMP TABLE sample(id int) ON COMMIT DROP;\n'
+        self.assertEqual(self.step({'a.sql': temp + read + 'COMMIT;' + read}), {('reads', 'sample'): 1})
+        for action in ['DROP TABLE other;', 'BEGIN; DROP TABLE sample; ROLLBACK;',
+                       'DROP TABLE sample;' + create, '\\if false\n\\connect other\n\\endif']:
+            self.assertEqual(self.step({'a.sql': create + read + action + '\n' + read}),
+                             {('reads', 'sample'): 2})
+        for rollback in ['ROLLBACK TO s;', 'ROLLBACK WORK TO SAVEPOINT s;']:
+            script = 'BEGIN;' + create + 'SAVEPOINT s;' + read + rollback + 'COMMIT;' + read
+            self.assertEqual(self.step({'a.sql': script}), {('reads', 'sample'): 2})
+
+    def test_sql_delayed_visibility(self):
+        """Distinguish matching two-phase commits, rollback, and reuse of the same database."""
+        create = 'CREATE TABLE sample(id int);\n'
+        read = 'SELECT * FROM sample;\n'
+        prepared = "BEGIN;" + create + "PREPARE TRANSACTION 'make';" + read
+        prepared += "BEGIN; CREATE TABLE other(id int); PREPARE TRANSACTION 'different';"
+        prepared += "COMMIT PREPARED 'different';" + read + "COMMIT PREPARED 'make';" + read
+        prepared += "BEGIN; DROP TABLE sample; PREPARE TRANSACTION 'remove';"
+        prepared += "COMMIT PREPARED 'remove';" + read
+        self.assertEqual(self.step({'a.sql': prepared}), {('reads', 'sample'): 1})
+        same_db = '\\if true\n\\c -\n\\endif\n'
+        self.assertEqual(self.step({'a.sql': create + same_db + read}), {('reads', 'sample'): 1})
+        temp = 'CREATE TEMP TABLE sample(id int);\n'
+        self.assertFalse(self.step({'a.sql': temp + same_db + read}))
+        for action in ['SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY; DROP TABLE sample;',
+                       'BEGIN; SAVEPOINT s; DROP TABLE sample; ROLLBACK TO s; COMMIT;']:
+            self.assertEqual(self.step({'a.sql': create + action + read}), {('reads', 'sample'): 1})
+
     def test_abap_templates(self):
         """An interface method owns real calls but not expressions in nested templates."""
         text = """CLASS zcl IMPLEMENTATION.

@@ -31,6 +31,8 @@ Facts scan_business(const File& file) {
         else if (provider=="native-sql") Sql(Tokens(file.text,Dialect::sql),out).run();
         else graphql(Tokens(file.text,Dialect::graphql),out);
         return out.finish();
+    } catch (const SourceFailure& error) {
+        return error.rejected();
     } catch (const Invalid&) {
         Facts error;
         error.errors=1;

@@ -1,5 +1,7 @@
+#include "native_diagnostic.hpp"
 #include "xml_query/expressions.hpp"
 #include "xml_query/embedded.hpp"
+#include "xml_query/prolog.hpp"
 
 namespace ct::documents::xmlq {
 namespace {
@@ -169,12 +171,25 @@ public:
         View s=file.text;
         size_t i=0;
         bool seen=false;
+        View expected;
         while ((i=s.find('<',i))!=View::npos) {
+            if (s.substr(i).starts_with("<!DOCTYPE")) {
+                size_t start=i;
+                try {
+                    if (seen || !expected.empty()) throw Invalid{};
+                    expected=doctype(s,i);
+                } catch (const Invalid&) {
+                    auto point=Lines(s).location(s.substr(start));
+                    throw SourceFailure("XML_DOCTYPE",point.line,point.column);
+                }
+                continue;
+            }
             auto end=markup(s,i);
             if (end!=i) { i=end; continue; }
             Tag tag(s,i);
             if (tag.close) close(tag.name);
             else {
+                if (!seen && !expected.empty() && expected!=tag.name) throw Invalid{};
                 if (stack.empty() && seen) throw Invalid{};
                 seen=true;
                 open(tag);

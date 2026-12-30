@@ -44,6 +44,48 @@ class Dependencies(unittest.TestCase):
         self.assertEqual(stats['summaryFiles'], 3)
         self.assertEqual(self.links('dispatches_to'), [('a.Client.test(1)', 'a.Impl.to(0)')])
 
+    def test_overlapping_providers(self):
+        """Only complete coverage permits streaming without provider expansion."""
+        caller = 'class User { void use(Port p, Sink s){ p.send(); s.send(); } }'
+        files = {'Port.java': 'interface Port { void send(); void save(); }',
+                 'Sink.java': 'interface Sink { void send(); void save(); }',
+                 'User.java': caller}
+        for i in range(24):
+            files[f'W{i}.java'] = (f'class W{i} implements Port, Sink {{'
+                                   ' public void send() {} public void save() {} }')
+        self.start(files, '--semantic', '--infer', '--segmented')
+        complete = self.edit({'User.java': caller.replace('send', 'save')})
+        self.assertTrue(complete['selective'])
+        self.assertLess(complete['bindingLookups'], 10)
+        self.assertEqual(complete['summaryFiles'], 26)
+        self.assertEqual(len(self.links('dispatches_to')), 48)
+        # Two overlapping posting lists must not count the same file twice.
+        self.edit({'Unused.java': 'class Unused {}'})
+        partial = self.edit({'User.java': caller})
+        self.assertTrue(partial['selective'])
+        self.assertEqual(partial['summaryFiles'], 26)
+        self.assertEqual(len(self.links('dispatches_to')), 48)
+
+    def test_wide_frontier_budget(self):
+        """Reject a queued family before decoding its first summary.
+        The 2 KiB path on 16 x 520 method nodes alone exceeds 16 MiB.
+        An unrelated file prevents the complete-coverage shortcut.
+        """
+        caller = 'class User { void use(Port p){ p.send(); } }'
+        files = {'Port.java': 'interface Port { void send(); void save(); }',
+                 'User.java': caller, 'Unused.java': 'class Unused {}'}
+        prefix = ('a' * 127 + '/') * 16
+        methods = ''.join(f'void m{i}(){{}}' for i in range(520))
+        for i in range(16):
+            files[f'{prefix}W{i}.java'] = (f'class W{i} implements Port {{'
+                                           ' public void send() {} public void save() {} '
+                                           + methods + '}')
+        self.start(files, '--semantic', '--infer', '--segmented')
+        result = self.edit({'User.java': caller.replace('send', 'save')})
+        self.assertLess(result['bindingLookups'], 10)
+        self.assertEqual(result['summaryFiles'], 18)
+        self.assertEqual(len(self.links('dispatches_to')), 16)
+
     def test_unchanged_method(self):
         """Removing the first access chain must shift result slots in the second chain."""
         caller = ('package a; class Client { void keep(A a) { a.make().go(); }'

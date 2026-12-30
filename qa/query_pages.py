@@ -148,6 +148,24 @@ class QueryPages(unittest.TestCase):
         same, = self.pages('path', self.graph, start, start, '--depth', '0', sites=1)
         self.assertEqual((same['path'], same['scanned'], same['complete']), ([], 0, True))
 
+    def test_sparse_and_bitmap_paths(self):
+        """Cross a bitmap word boundary with duplicate sites and tied routes.
+        At 4,097 nodes the bitmap fits the probe allowance from nine probes.
+        """
+        self.fixture(4097, [(0, 0), (0, 4096), (0, 4096), (0, 64),
+                            (4096, 0), (4096, 63), (64, 63)])
+        args = ('path', self.graph, 'proof:1:1', 'proof:64:1')
+        expected = invoke(CLI, *args)
+        self.assertEqual(expected['examined'], 6)
+        self.assertEqual([edge['column'] for edge in expected['path']], [3, 7])
+        for budget, sites in [(8, 9), (9, 8), (9, 9)]:
+            with self.subTest(budget=budget, sites=sites):
+                limited = (*args, '--budget', str(budget))
+                self.assertEqual(invoke(CLI, *limited), expected)
+                page, = self.pages(*limited, sites=sites)
+                self.assertEqual(page['path'], expected['path'])
+                self.assertEqual((page['scanned'], page['examined']), (6, 6))
+
     def test_dense_cycles(self):
         """
         The last position of a dense cyclic component is required to prove a miss.

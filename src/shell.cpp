@@ -1,4 +1,5 @@
 // Static shell subset. Source, eval, command substitution and expansions are never executed.
+#include "native_diagnostic.hpp"
 #include "facts.hpp"
 #include "wire.hpp"
 #include <algorithm>
@@ -66,12 +67,14 @@ class Lexer {
     // Skip a quoted word or a balanced expansion. An unterminated region invalidates
     // the file so text inside it cannot be mistaken for declarations or commands.
     void region(char close,unsigned depth,bool arithmetic=false) {
+        Id row=line,col=column;
         if (depth>64) throw Invalid{};
         bool commands=(close==')' && !arithmetic) || close=='\x60';
         std::vector<Here> nested;
         bool ansi=close=='\'' && pos>0 && source[pos-1]=='$';
         step();
         while (at()!=close) {
+            if (!at()) throw SourceFailure("UNTERMINATED_SHELL_REGION",row,col);
             if (close=='\'' && !ansi) { step(); continue; }
             if (at()=='\\') { step(); step(); continue; }
             // Each command substitution owns its heredocs. Delimiters in
@@ -403,7 +406,9 @@ namespace ct {
 // A malformed or resource-limited scan publishes no partial source facts.
 Facts scan_shell(const File& file) {
     try { return shell::Scanner(file).run(); }
-    catch (const shell::Invalid&) {
+    catch (const SourceFailure& error) {
+        return error.rejected();
+    } catch (const shell::Invalid&) {
         Facts rejected;
         rejected.errors=1;
         return rejected;

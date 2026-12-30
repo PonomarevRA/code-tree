@@ -1,3 +1,5 @@
+#include "native_diagnostic.hpp"
+#include "header_flags.hpp"
 #include "query_literals.hpp"
 #include "generated.hpp"
 #include "test_frameworks.hpp"
@@ -208,7 +210,8 @@ void add_module(const File& file,Facts& facts,bool project) {
 
 // Preprocess only the transient source. The cache retains scoped symbols,
 // import paths and original coordinates, never a copy of the translated unit.
-Facts semantic_scan(File& file,const Project& config,const std::vector<std::string>& defines,Syntax* syntax,uint64_t settings,uint32_t structure,bool inferredV) {
+Facts semantic_headers(File& file,const Project& config,const std::vector<std::string>& defines,Syntax* syntax,
+                       uint64_t settings,uint32_t structure,bool inferredV,const HeaderImports* imports) {
     Facts facts;
     auto language=objective_c(file)?std::string("native-objc"):provider(file.path);
     if (auto project=project_provider(file.path);!project.empty()) {
@@ -250,9 +253,11 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
         })) symbols.emplace_back("ARDUINO=1");
         if (language=="native-cpp" && !file.path.ends_with(".h")) symbols.emplace_back("__cplusplus=1");
         std::vector<Alias> aliases;
+        HeaderEvidence evidence;
+        evidence.imports=imports;
         try {
             std::vector<MacroSignature> macros;
-            auto includes=preprocess(file,symbols,aliases,language=="native-cpp" ? &macros : nullptr);
+            auto includes=preprocess_headers(file,symbols,aliases,language=="native-cpp" ? &macros : nullptr,evidence);
             if (syntax && std::none_of(aliases.begin(),aliases.end(),[](const Alias& alias){ return !alias.name.empty(); }))
                 methods=syntax->prepare(file,settings);
             facts=scan_contextual(file,config,aliases,methods,includes,macros);
@@ -264,6 +269,12 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
                 data.number(inc.column);
             }
             if (!facts.errors) {
+                if (evidence.header && !evidence.flags.incomplete) {
+                    // The guard record also identifies a complete header with no flags.
+                    header_record(data,"cpp-guard-v2",evidence.flags.guard);
+                    for (const auto& flag:evidence.flags.names) header_record(data,"cpp-flag-v1",flag);
+                    for (const auto& flag:evidence.flags.opaque) header_record(data,"cpp-opaque-v1",flag);
+                }
                 facts.modules=std::move(data.data);
                 // Changing an intermediate include can hide or expose a base wrapper.
                 if (language=="native-cpp" && std::any_of(includes.begin(),includes.end(),
@@ -272,6 +283,16 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
                     if (posting==facts.provides.end() || *posting!="cpp:hierarchy")
                         facts.provides.insert(posting,"cpp:hierarchy");
                 }
+            }
+        } catch (const SourceFailure& error) {
+            facts=error.rejected();
+            if (!header_path(file.path) && !evidence.overflow && !evidence.required.empty() &&
+                Text(error.what())=="CPP_ACTIVE_ERROR") {
+                Writer probes;
+                for (const auto& name:evidence.required) header_record(probes,"cpp-required-v1",name);
+                for (const auto& inc:evidence.quoted)
+                    header_record(probes,"cpp-watch-v1",inc.path,inc.line,inc.column);
+                facts.modules+=probes.data;
             }
         } catch (const std::invalid_argument&) {
             facts={};
@@ -300,5 +321,12 @@ Facts semantic_scan(File& file,const Project& config,const std::vector<std::stri
     queries::append(file,language,facts);
     add_module(file,facts,false);
     return facts;
+}
+
+// Ordinary analysis never imports header flags. A rejected source may be
+// replayed once after the pipeline has seen all incoming headers.
+Facts semantic_scan(File& file,const Project& project,const std::vector<std::string>& defines,Syntax* syntax,
+                    uint64_t key,uint32_t structure,bool inferredV) {
+    return semantic_headers(file,project,defines,syntax,key,structure,inferredV,nullptr);
 }
 }

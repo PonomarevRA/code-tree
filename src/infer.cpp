@@ -1,6 +1,7 @@
 #include "grammar_hints.hpp"
 #include "infer_groups.hpp"
 #include "lisp.hpp"
+#include "xml_query/prolog.hpp"
 
 namespace ct::infer {
 namespace {
@@ -379,14 +380,30 @@ public:
 
 namespace ct {
 // Fail closed on malformed delimiters, quotes and work-budget exhaustion.
-static Facts inferred(const File& file,const GrammarHints* hints) {
+static Facts infer_program(const File& file,const GrammarHints* hints) {
     if (lisp::candidate(file.text)) return lisp::scan(file,"native-inferred");
     try { return infer::Scanner(file,hints).run(); }
-    catch (const symbols::Invalid&) {
+    catch (const SourceFailure& error) {
+        return error.rejected();
+    } catch (const symbols::Invalid&) {
         Facts failed;
         failed.errors=1;
         return failed;
     }
+}
+
+// Keep existing embedded code facts. Only recover a rejected XML document
+// after matching all tags, otherwise preserve the original diagnostic.
+static Facts inferred(const File& file,const GrammarHints* hints) {
+    auto result=infer_program(file,hints);
+    if (!result.errors || !file.path.ends_with(".xml") || !symbols::trim(file.text).starts_with("<"))
+        return result;
+    try {
+        if (documents::xmlq::document(file.text)) return {};
+    } catch (const symbols::Invalid&) {
+        return result;
+    }
+    return result;
 }
 
 Facts scan_inferred(const File& file) { return inferred(file,nullptr); }
