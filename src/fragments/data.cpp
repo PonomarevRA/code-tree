@@ -1,5 +1,6 @@
 #include "fragments/parse.hpp"
 #include "business_tokens.hpp"
+#include "native_diagnostic.hpp"
 
 namespace ct::fragments {
 namespace {
@@ -335,6 +336,10 @@ void parse_data(View language,View text,Writer& out) {
         else if (language=="dynamic-linq" || language=="jmespath" || language=="jsonata")
             Expression{language,text,out}.run();
         else out.invalid();
+    } catch (const SourceFailure&) {
+        // Token coordinates belong to the decoded literal. Discard only its
+        // facts so an incomplete query cannot reject the host or end the stream.
+        out.invalid();
     } catch (const Invalid&) {
         out.invalid();
     }

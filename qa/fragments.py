@@ -130,6 +130,15 @@ class Fragments(unittest.TestCase):
         self.assertCountEqual([n['file'] for n in nodes if n['kind'] in ('embedded:sql', 'embedded:graphql')],
                               list(self.files))
 
+    def test_incomplete_query_in_host(self):
+        """An unfinished SQL literal must not reject its C# host or a sibling query."""
+        host = 'class Q { void Run(){ db.Query("SELECT id FROM ignored WHERE id IN ("); db.Query("SELECT id FROM kept"); } }'
+        for value in (host, host.replace('IN (', 'IN (1)'), host):
+            self.step({'Example.cs': value})
+            nodes = self.graph()['nodes']
+            tables = [n['name'] for n in nodes if n['kind'] == 'embedded:sql:table']
+            self.assertCountEqual(tables, ['kept'] if value == host else ['ignored', 'kept'])
+
     def test_reject(self):
         """No facts from incomplete fragments, comments or interpolations."""
         self.step({'bad.js': '''
