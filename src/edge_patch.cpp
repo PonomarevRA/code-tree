@@ -52,9 +52,26 @@ void reverse_edits(const Snapshot& graph,std::span<const Move> moves,size_t end,
 
 // Merge movements with degree changes before page encoding. Multiple sparse
 // edits on the same page must not overwrite each other's replacement.
-struct Revision { int64_t delta=0; Id line=0,column=0; };
+struct Revision {
+    int64_t delta=0;
+    Id line=0,column=0;
+    Id first=unknown,count=0;
+};
 
 using Revisions=std::map<Id,Revision>;
+
+// A moved site must leave its old range and enter a new one. Coordinate
+// or degree changes alone do not authorize changing the source vertex.
+bool moved_site(const Revisions& edits,Id index,Id from,Id to) {
+    auto old=edits.find(from);
+    auto next=edits.find(to);
+    if (old==edits.end() || next==edits.end()) return false;
+    const auto& before=old->second;
+    const auto& after=next->second;
+    if (before.first==unknown || after.first==unknown) return false;
+    if (index>=before.first && index-before.first<before.count) return false;
+    return index>=after.first && index-after.first<after.count;
+}
 
 // Only vertices between unbalanced changes or up to the end of their
 // segment need new starts. Keep disjoint coordinate edits on the same page.
@@ -71,6 +88,10 @@ void degree_edits(Revisions::const_iterator first,Revisions::const_iterator last
                 int64_t count=vertex.incoming;
                 if (cursor==target) {
                     count+=revision.delta;
+                    if (revision.first!=unknown) {
+                        vertex.first=revision.first;
+                        vertex.count=revision.count;
+                    }
                     if (revision.line) {
                         vertex.line=revision.line;
                         vertex.column=revision.column;
@@ -87,7 +108,7 @@ void degree_edits(Revisions::const_iterator first,Revisions::const_iterator last
     };
     for (auto it=first;it!=last;++it) {
         const auto& revision=it->second;
-        if (revision.delta || revision.line) apply(it->first,revision);
+        if (revision.delta || revision.line || revision.first!=unknown) apply(it->first,revision);
     }
     if (shift && cursor<stop) apply(stop-1,{});
 }
@@ -184,6 +205,12 @@ bool Snapshot::patch_calls(const fs::path& folder,const fs::path& previous,Text 
         if (position.id>=size() || !position.line || !position.column) return false;
         deltas[position.id]={0,position.line,position.column};
     }
+    for (auto caller:editsByFile.callers) {
+        if (caller.id>=size() || size_t(caller.first)+caller.count>sites()) return false;
+        auto& revision=deltas[caller.id];
+        revision.first=caller.first;
+        revision.count=caller.count;
+    }
     std::vector<Move> moves;
     std::vector<const CallPatch*> order;
     order.reserve(edits.size());
@@ -196,6 +223,10 @@ bool Snapshot::patch_calls(const fs::path& folder,const fs::path& previous,Text 
         last=index;
         auto row=call(index);
         Id old=row.target;
+        if (row.source!=edit->replacement.source) {
+            if (!moved_site(deltas,index,row.source,edit->replacement.source)) return false;
+            row.source=edit->replacement.source;
+        }
         if (!retarget(*this,edit->replacement,row)) return false;
         forward.set(index,row);
         if (old!=row.target) {
@@ -207,7 +238,7 @@ bool Snapshot::patch_calls(const fs::path& folder,const fs::path& previous,Text 
     }
     forward.flush();
     if (!patch_reverse(*this,deltas,moves,degrees,backward)) return false;
-    stats={rewrite(folder,previous,json,changed),changed[1].size(),changed[0].size(),changed[2].size(),changed[3].size()};
+    stats=rewrite(folder,previous,json,changed);
     return true;
 }
 }

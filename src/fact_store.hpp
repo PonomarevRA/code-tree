@@ -6,6 +6,8 @@ struct Unit {
     Spool::Slice slice{},keys{},summary{},comments{};
     // Only replaced files use this borrowed slice during sparse rebinding.
     Spool::Slice priorFacts{},tags{};
+    // Lexical member names for the reverse index, including unresolved calls.
+    Spool::Slice calls{};
     Text priorTags;
     size_t tagBytes() const { return tags.size ? tags.size : priorTags.size(); }
     Text priorSummary,priorComments;
@@ -38,7 +40,8 @@ void expand_pages(const Options&,Files&,Spool&);
 std::string page_metadata(const Files&,Spool&,bool semantic);
 void inflate(const Options& options,Files& files,Spool& spool);
 std::string hydrate(const std::string& path,Unit& unit,Spool& spool,bool semantic);
-Facts declarations_only(const std::string& path,const Unit& unit,const Snapshot& graph);
+Facts declarations_only(const std::string& path,const Unit& unit,const Snapshot& graph,
+                        const std::vector<bool>& methods={});
 WriteStats save_cache(const fs::path& folder,const Options& options,const Files& files,Spool& spool);
 WriteStats save_symbols(const fs::path& folder,const Options& options,const Files& files,Spool& spool);
 void candidates(const Spool& spool,Text key,std::set<Id>& result,Activity& stats);

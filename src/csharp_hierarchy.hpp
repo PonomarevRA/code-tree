@@ -1,5 +1,6 @@
 #pragma once
 #include "csharp_facts.hpp"
+#include "csharp_demand.hpp"
 #include <optional>
 
 namespace ct::cs {
@@ -50,6 +51,7 @@ struct HierarchyType {
 // Type declarations borrow names from immutable resolver-owned data.
 class Hierarchy {
 public:
+    CsDemand request;
     struct BoundType {
         const HierarchyType* type=nullptr;
         std::vector<View> arguments;
@@ -114,6 +116,7 @@ public:
 
     // Unknown and genuinely ambiguous declarations have no hierarchy owner.
     const HierarchyType* owner(View name,SourceFacet facet) const {
+        if (request) request("cs:t:",simple_type(name));
         auto found=types.find(name);
         if (found==types.end() || !found->second.primary) return nullptr;
         if (facet.reference && found->second.reference) return found->second.reference.get();
@@ -122,6 +125,7 @@ public:
 
     // A paired stub can contribute methods only in the reference view.
     bool owns_member(View owner,SourceFacet member,SourceFacet requester) const {
+        if (request) request("cs:t:",simple_type(owner));
         auto found=types.find(owner);
         if (found==types.end() || !found->second.reference) return true;
         auto declaration=requester.reference ? found->second.reference.get() : &*found->second.primary;
@@ -198,10 +202,16 @@ public:
     // Compute direct relationships after loading every declaration; a subtype
     // can precede its parent in source order or live in a later file.
     void prepare() {
+        // Building the reverse map is bookkeeping, not a query for every
+        // parent of every unrelated overload. A dispatch requests all
+        // direct subtypes from the mapped index at the point of traversal.
+        auto deferred=std::move(request);
+        request={};
         for (const auto& [_,type]:types) {
             if (type.primary) index_children(*type.primary);
             if (type.reference) index_children(*type.reference);
         }
+        request=std::move(deferred);
     }
 
     bool related(const HierarchyType& derived,const BoundType& base,size_t index) const {
@@ -216,9 +226,21 @@ public:
         std::vector<BoundType> pending{root};
         std::unordered_set<const HierarchyType*> seen{root.type};
         for (size_t i=0;i<pending.size();++i) {
+            // A provider indexed under its base can introduce another
+            // virtual target even when it has no method with this name.
+            if (request) {
+                auto name=pending[i].type->name;
+                request("cs:h:",simple_type(name));
+                // CTI021 keeps the qualifier on an unnamespaced base
+                // spelled global::T. The resolver strips it before lookup.
+                if (name.find('.')==none) request("cs:h:global::",name);
+            }
             auto found=children.find(pending[i].type->id);
             if (found==children.end()) continue;
             for (auto child:found->second) {
+                // A declaration without a base clause may still shadow a
+                // derived type or supply its reference-assembly counterpart.
+                if (request) request("cs:t:",simple_type(child->name));
                 // Constructed intermediate types require substitution through
                 // every ancestor. Only proven direct type arguments enter this branch.
                 if (!child->parameters.empty()) continue;

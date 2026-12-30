@@ -58,6 +58,8 @@ Activity ingest(NextChange next,const fs::path& destination,const Options& suppl
         options.inputs->finish(sameCount?spool.cached_files:files.size());
     }
     stats.summaryFiles=spool.projectSummaries;
+    stats.consumerLookups=spool.consumerLookups;
+    stats.consumerCandidates=spool.consumerCandidates;
     pipeline::commit(files,spool,options,stats,folder);
     return stats;
 }

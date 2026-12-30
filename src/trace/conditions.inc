@@ -16,6 +16,19 @@ Id guarded_value(Scope& scope,Index first,Index last,Index end,unsigned depth) {
     return read_member(scope,first,last,access(scope,first,last),Kind::member_read);
 }
 
+// A numeric predicate reads its local but cannot establish a null guard.
+// Keep calls, assignments and comparison chains on the opaque path.
+Index numeric_test(Index begin,Index end) const {
+    while (begin<end && u.at(begin)=="(" && u.next(begin)==end) { ++begin; --end; }
+    if (begin+3>end || !cs::word(u.at(begin)) || !u.at(end-1).starts_with('0')) return cs::none;
+    auto op=u.at(begin+1);
+    if (op=="<" || op==">") {
+        if (begin+3==end) return begin;
+    } else if (op!="!" && op!="=") return cs::none;
+    if (begin+4==end && u.at(begin+2)=="=") return begin;
+    return cs::none;
+}
+
 // Validate all operands before committing a short-circuit test. A homogeneous
 // && chain only proves its true arm. A || chain only proves its false arm.
 // Calls, writes, mixed operators and unbound names take the opaque path.
@@ -30,6 +43,7 @@ bool compound_tests(Scope& scope,Scope& yes,Scope& no,Index start,Index end) {
         auto test=null_test(i,limit);
         if (test.token==cs::none) {
             auto flag=operand(i+(u.at(i)=="!"),limit);
+            if (flag==cs::none) flag=numeric_test(i,limit);
             if (flag==cs::none || scope.find(u.at(flag)).value==none) return false;
             test.last=flag;
         } else if (test.last!=test.token || scope.find(u.at(test.token)).value==none) return false;

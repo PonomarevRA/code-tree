@@ -36,6 +36,7 @@ struct Signature {
     unsigned slot_flags=0;
     View explicit_type;
     SourceFacet facet;
+    Id file_base; // First global node of this declaration file, valid for one binding pass.
 
     View owner() const { return {start,owner_bytes}; }
     View name() const { return {start+owner_bytes+sizeof(Id),name_bytes}; }
@@ -195,7 +196,7 @@ static Names read_names(Reader& data) {
 
 // All retained views point into immutable signature storage. A deque keeps
 // short strings stable even when new files arrive and the outer container grows.
-class Indexes final : public Resolver {
+class Indexes final : public CsDeclarationSink {
     std::deque<String> declarations;
     std::deque<Signature> methods;
     // Dense IDs occupy one pointer each. Entries for other providers are null.
@@ -287,6 +288,7 @@ class Indexes final : public Resolver {
         }
         auto& m=methods.emplace_back();
         m.id=global(base,local,count);
+        m.file_base=base;
         m.facet=file_facet;
         Id parent=data.number();
         View owner=data.text(),name=data.text();
@@ -341,6 +343,7 @@ class Indexes final : public Resolver {
         auto split=encoded.rfind(':');
         if (split<=3) return {};
         auto owner=encoded.substr(3,split-3),name=encoded.substr(split+1);
+        if (hierarchy.request) hierarchy.request("cs:f:",name);
         const Value* match=nullptr;
         bool ambiguous=false;
         auto find=[&](View full) {
@@ -401,6 +404,7 @@ class Indexes final : public Resolver {
         }
         // A simple nested type name is resolved in the enclosing type before
         // searching its namespace, including for a primary constructor.
+        if (hierarchy.request) hierarchy.request("cs:t:",receiver);
         if (known.local.contains(receiver)) {
             append(qualify(String(caller.owner()),receiver));
             if (!result.empty()) return result;
@@ -412,6 +416,20 @@ class Indexes final : public Resolver {
             if (space != scope) append(qualify(String(space),receiver));
         if (result.empty()) append(receiver);
         return result;
+    }
+
+    // A static self-call can see the exact same signature in a separate
+    // reference assembly. Only prefer a declaration in the caller's own file.
+    // Keep other overloads, duplicate implementations and external receivers
+    // subject to the usual ambiguity rules.
+    static void prefer_local_definition(const Signature& caller,Candidates& options) {
+        if (options.size()!=2 || !caller.facet.component || caller.facet.reference || caller.facet.ambiguous)
+            return;
+        auto local=options[0],stub=options[1];
+        if (local->facet.reference) std::swap(local,stub);
+        if (local->file_base!=caller.file_base || !stub->facet.reference || stub->facet.ambiguous) return;
+        if (!local->is_static || !stub->is_static || local->constructor || stub->constructor) return;
+        if (local->payload()==stub->payload()) options={local};
     }
 
     // Search outward for recursive and sibling calls. A static local cannot
@@ -442,6 +460,7 @@ class Indexes final : public Resolver {
         }
         auto options=lookup(caller,imports,caller.owner(),name);
         if (static_boundary) std::erase_if(options, [](auto m) { return !m->is_static; });
+        prefer_local_definition(caller,options);
         return options;
     }
 
@@ -661,18 +680,24 @@ class Indexes final : public Resolver {
     }
 
 public:
-    Indexes(TypeLookup lookup,AssemblyLookup assembly):assembly_lookup(std::move(assembly)) {
+    Indexes(TypeLookup lookup,AssemblyLookup assembly,CsDemand request={}):assembly_lookup(std::move(assembly)) {
+        hierarchy.request=std::move(request);
         known.external=std::move(lookup);
     }
 
     // Only declaration data must survive until the final binding pass.
     void add(View path,Id base,const Facts& file) override {
-        if (file.declarations.empty()) return;
-        Reader data{declarations.emplace_back(file.declarations)};
+        add_summary(path,base,Id(file.nodes.size()),file.declarations);
+    }
+
+    // Restore ordinals from the pinned directory without retaining node bodies.
+    void add_summary(View path,Id base,Id count,const String& bytes) override {
+        if (bytes.empty()) return;
+        Reader data{declarations.emplace_back(bytes)};
         known.local.merge(read_names(data));
         const auto& imports=declaration_imports.emplace_back(read_names(data));
         auto file_facet=facet(path);
-        while (!data.empty()) add_declaration(data,base,file.nodes.size(),imports,file_facet);
+        while (!data.empty()) add_declaration(data,base,count,imports,file_facet);
     }
 
     // Inputs for this file may be discarded immediately after this call.
@@ -828,6 +853,16 @@ void cs_queries(const Facts& facts,const MethodQuery& emit) {
 
 std::unique_ptr<Resolver> cs_resolver(TypeLookup lookup,AssemblyLookup assembly) {
     return std::make_unique<cs::Indexes>(std::move(lookup),std::move(assembly));
+}
+
+// Missing types may change weak overload conversions. A negative answer
+// is provisional until the caller has exhausted the mapped provider set.
+std::unique_ptr<CsDeclarationSink> cs_demand_resolver(AssemblyLookup assembly,CsDemand request) {
+    auto known=[request](std::string_view name) {
+        request("cs:t:",name);
+        return false;
+    };
+    return std::make_unique<cs::Indexes>(known,std::move(assembly),std::move(request));
 }
 
 // Keep the original batch API. Only compact facts are retained between passes.

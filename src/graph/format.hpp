@@ -3,22 +3,27 @@
 
 namespace ct::graph_format {
 // The low byte is the wire revision. The upper bits select exactly one
-// layout. All layouts use compressed numeric directories and string pages.
+// layout. An optional sparse edge directory follows the string pool.
 constexpr Id magic=0x31475443; // CTG1 family
 constexpr Id revision=7;
 constexpr Id compact=revision;
 constexpr Id padded=revision | 0x100;
 constexpr Id segmented=revision | 0x200;
+constexpr Id redirected=0x400;
+constexpr Id inserted=segmented | 0x800;
 constexpr size_t alignment=1024;
+
+// Strip only the known extension. Unknown flags must still fail validation.
+constexpr Id layout(Id value) { return value==inserted?segmented:value & ~redirected; }
 
 // Reject unknown revisions and flag combinations before decoding any sections.
 constexpr bool valid_version(Id value) {
-    return value==compact || value==padded || value==segmented;
+    return value==compact || layout(value)==padded || layout(value)==segmented;
 }
 
 // Both large dense indexes and segmented indexes reserve padding for patches.
 constexpr bool uses_padding(Id value) {
-    return value==padded || value==segmented;
+    return layout(value)==padded || layout(value)==segmented;
 }
 
 // Mapped snapshots and archive metadata queries share the same opening checks.

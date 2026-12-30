@@ -1,5 +1,5 @@
 #pragma once
-#include "graph/range.hpp"
+#include "graph/edge_overflow.hpp"
 #include <cstdint>
 #include <string_view>
 #include <string>
@@ -23,10 +23,16 @@ using Replacements=std::vector<Replacement>;
 class Directory {
     Range section_;
     size_t blocks_=0;
+    EdgeOverflow overflow_;
     uint64_t offset(size_t i) const;
 public:
     void take(Bytes& body,size_t blocks);
     void take(Range& body,size_t blocks);
+    void take_overflow(Range& body,size_t count,size_t limit);
+    const EdgeOverflow& overflow() const { return overflow_; }
+    // Physical slots stay contiguous even if a page lives in the overflow area.
+    Range slots(size_t index,size_t count=1) const;
+    // Resolve one logical page for decoding and matching a subsequent edit.
     Range range(size_t index) const;
     Bytes block(size_t index) const;
     // Splice sorted replacements between untouched mapped spans.
@@ -37,6 +43,20 @@ public:
 std::string numbers(Bytes data,size_t width,bool padded=false);
 // Append one encoded block without its directory. Used during streamed publication.
 void block(std::string& out,Bytes raw,size_t width,bool padded=false);
+// On full padded edge groups only, absorb compression drift in the last
+// page. Neither string pages nor ordinary numeric tables use this policy.
+constexpr size_t edge_group=16;
+// Only complete groups have a physical reserve to protect.
+constexpr size_t protected_pages(size_t count) { return count/rows/edge_group*edge_group; }
+
+template<class T> constexpr size_t block_limit=rows*sizeof(T)*2+32;
+// Place regular runs of equal-sized pages halfway inside a size class,
+// so small increases and decreases both fit without moving later groups.
+constexpr size_t edge_reserve(size_t bytes) {
+    constexpr size_t quantum=256;
+    return (quantum+quantum/2-bytes%quantum)%quantum;
+}
+void align_edge(std::string& encoded,size_t prefix,size_t width);
 void decode(Bytes block,size_t count,size_t width,std::span<Word> result,bool padded=false);
 uint64_t generation();
 

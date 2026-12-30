@@ -1,6 +1,7 @@
 #pragma once
 #include "dependencies.hpp"
 #include "site_shift.hpp"
+#include "typed_delta.hpp"
 
 namespace ct::storage::resolution {
 // These facts are already available during hydration. Compare exact records
@@ -48,7 +49,7 @@ class MethodSlice {
 
     // Lexical and object resolution share a coordinate table. If callers
     // overlap, or a receiver refers into another caller, bind the entire file.
-    static bool group(const Facts& facts,std::vector<Rows>& rows) {
+    static bool group(const Facts& facts,std::vector<Rows>& rows,std::vector<Id>* ranks=nullptr) {
         std::unordered_map<uint64_t,Id> owners;
         auto claim=[&](Id caller,Id line,Id column) {
             auto [it,inserted]=owners.emplace(objects::location(line,column),caller);
@@ -74,8 +75,38 @@ class MethodSlice {
             auto prev=access.receiver.previous;
             if (prev!=unknown && callers.at(prev)!=access.caller) return false;
             if (!claim(access.caller,access.line,access.column)) return false;
+            if (ranks) ranks->push_back(Id(rows.at(access.caller).accesses.size()));
             rows.at(access.caller).accesses.push_back(row.substr(0,row.size()-seq.data.size()));
             callers.push_back(access.caller);
+        }
+        return true;
+    }
+
+    // A preceding method can change the global access index. group() proved
+    // each receiver belongs to its caller, so its caller-local rank is exact.
+    static bool same_body(const Rows& before,const Rows& after,const typed_delta::Edit& edit,
+                          const std::vector<Id>& oldRanks,const std::vector<Id>& newRanks,
+                          int64_t lines) {
+        if (before.lexical.size()!=after.lexical.size() ||
+            before.accesses.size()!=after.accesses.size()) return false;
+        for (size_t i=0;i<before.lexical.size();++i) {
+            Reader a{before.lexical[i]},b{after.lexical[i]};
+            a.number();
+            b.number();
+            if (a.number()+lines!=b.number() || a.data!=b.data) return false;
+            b.number(); // column
+            if (edit.matches(b.text())) return false;
+        }
+        for (size_t i=0;i<before.accesses.size();++i) {
+            Reader oldRow{before.accesses[i]},newRow{after.accesses[i]};
+            auto a=objects::Access::load(oldRow),b=objects::Access::load(newRow);
+            if (edit.matches(b.name) || a.owner!=edit.prior(b.owner) ||
+                a.line+lines!=b.line || a.column!=b.column || a.flags!=b.flags ||
+                a.arity!=b.arity || a.name!=b.name || a.receiver.key!=b.receiver.key ||
+                a.receiver.mode!=b.receiver.mode) return false;
+            auto x=a.receiver.previous,y=b.receiver.previous;
+            if ((x==unknown)!=(y==unknown)) return false;
+            if (x!=unknown && oldRanks.at(x)!=newRanks.at(y)) return false;
         }
         return true;
     }
@@ -141,6 +172,29 @@ public:
         }
         return kept;
     }
+
+    // The caller has proved a single changed member and equal surrounding
+    // declarations. Never reuse a call to either spelling of that member.
+    void select_moved(const Facts& old,Facts& facts,const typed_delta::Edit& edit) {
+        std::vector<Rows> before(old.nodes.size()),after(facts.nodes.size());
+        std::vector<Id> oldRanks,newRanks;
+        if (!group(old,before,&oldRanks) || !group(facts,after,&newRanks)) return;
+        reuse.resize(facts.nodes.size());
+        for (Id id=0;id<facts.nodes.size();++id) {
+            if (id==edit.added) continue;
+            const auto& node=facts.nodes[id];
+            if (node.kind!="function" && node.kind!="method" && node.kind!="constructor") continue;
+            if (after[id].lexical.empty() && after[id].accesses.empty()) continue;
+            auto prior=edit.prior(id);
+            auto lines=int64_t(node.line)-old.nodes[prior].line;
+            if (!same_body(before[prior],after[id],edit,oldRanks,newRanks,lines)) continue;
+            reuse[id]=true;
+            sliced=true;
+        }
+        if (sliced) filter(facts,after);
+    }
+
+    bool retained(Id id) const { return sliced && reuse.at(id); }
 
     bool only_positions() const { return positions; }
 

@@ -301,10 +301,11 @@ void read_identity(Reader& row,Unit& unit,bool semantic) {
 }
 
 // Recover resolver inputs without decoding callers or rebuilding dependency sets.
-Facts declarations_only(const std::string& path,const Unit& unit,const Snapshot& graph) {
+Facts declarations_only(const std::string& path,const Unit& unit,const Snapshot& graph,
+                        const std::vector<bool>& methods) {
     Facts f;
     f.errors=unit.errors;
-    auto raw=unpack_summary(unit.priorSummary,graph,unit.old,unit.count);
+    auto raw=unpack_summary(unit.priorSummary,graph,unit.old,unit.count,methods);
     Reader row{raw};
     f.declarations=row.text();
     f.modules=row.text();
@@ -451,9 +452,9 @@ WriteStats save_symbols(const fs::path& folder,const Options& options,const File
                      spool.stable?spool.symbols.get():nullptr,
                      spool.stable?nullptr:spool.symbols.get(),&files);
     Writer row;
-    // A stable update preserves every path and ordinal. Lengths of summaries
-    // and comments are relative, so resizing a changed row cannot invalidate
-    // the next untouched run. Walk offsets in the original mapping only.
+    // The directory uses relative lengths, independent of the name permutation.
+    // Reuse unchanged runs even when the new graph shifts node ordinals.
+    const bool retainedPaths=catalog::same_paths(files,spool);
     size_t begin=0,end=0;
     Text last;
     if (spool.partial()) {
@@ -462,7 +463,7 @@ WriteStats save_symbols(const fs::path& folder,const Options& options,const File
         last=prior.last;
     }
     for (auto& [path,unit]:files) {
-        if (spool.stable) {
+        if (retainedPaths) {
             if (unit.directoryEnd<=end || unit.directoryEnd>spool.directory.size())
                 throw std::logic_error("invalid directory boundary");
             if (!unit.summary.size) {
@@ -499,7 +500,7 @@ WriteStats save_symbols(const fs::path& folder,const Options& options,const File
         last=spool.pages.back().last;
     }
     if (begin<end) out.reuse(spool.directory.substr(begin,end-begin),last);
-    if (spool.stable && end!=spool.directory.size()) throw std::logic_error("incomplete directory reuse");
+    if (retainedPaths && end!=spool.directory.size()) throw std::logic_error("incomplete directory reuse");
     return out.finish();
 }
 }

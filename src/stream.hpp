@@ -41,6 +41,7 @@ struct Options {
 struct Activity {
     WriteStats graph,index,symbols,bindings,profile;
     size_t bindingLookups=0,callBlocks=0,nodeBlocks=0,reverseBlocks=0,locationBlocks=0;
+    size_t consumerLookups=0,consumerCandidates=0;
     bool selective=false,patched=false;
     size_t decodedFiles=0,summaryFiles=0,reusedRecords=0;
     bool fastUpdate=false;
@@ -69,6 +70,9 @@ using Declare=std::function<void(const Node&)>;
 using Declarations=std::function<void(const Declare&)>;
 using NextGroup=std::function<bool(Graph&)>;
 using Metadata=std::function<std::string(Counts)>;
+// An update may borrow edge pages from a verified base pinned through publication.
+// callBlocks and reverseBlocks count newly encoded pages, excluding borrowed pages.
 WriteStats publish_stream(const fs::path& folder,Id total,Declarations declare,NextGroup next,Metadata meta,
-                          const fs::path& previous={},bool indexed=false,bool segmented=false);
+                          const fs::path& previous={},bool indexed=false,bool segmented=false,
+                          const Snapshot* base=nullptr,Activity* activity=nullptr);
 }

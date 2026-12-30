@@ -6,12 +6,23 @@ std::string encode_file(Text path,const Unit&,Spool&,bool semantic,Writer&);
 }
 
 namespace ct::storage::catalog {
-// A copied page is trusted only if every old row survived at the same
-// ordinal. Even equal-size replacements must recalculate the leaf digest.
-inline bool reusable(Files::const_iterator it,size_t ordinal,size_t count) {
+// An insertion inside a file can move every later node without changing
+// any path. Existing rows retain their original directory end on replacement.
+// Both the row count and membership must match for prefix coding to survive.
+inline bool same_paths(const Files& files,const Spool& spool) {
+    if (spool.stable) return true;
+    if (!spool.relative || spool.pages.empty() || spool.cached_files!=files.size()) return false;
+    return std::all_of(files.begin(),files.end(),[](const auto& entry) {
+        return entry.second.directoryEnd!=0;
+    });
+}
+
+// Relative frames retain their bytes under node shifts. Replacements must
+// recalculate the leaf digest even if the encoded length is unchanged.
+inline bool reusable(Files::const_iterator it,size_t ordinal,size_t count,bool relative) {
     for (size_t n=0;n<count;++n,++it) {
         const auto& unit=it->second;
-        if (!unit.stored_length || unit.base!=unit.old || unit.priorFile!=ordinal+n) return false;
+        if (!unit.stored_length || (!relative && unit.base!=unit.old) || unit.priorFile!=ordinal+n) return false;
     }
     return true;
 }
@@ -86,6 +97,7 @@ struct PageWriter {
         auto page=spool.pages.at(index);
         auto length=page.recordEnd-old.recordEnd;
         reuse(spool.frames.substr(old.recordEnd,length));
+        page.nodeEnd=prior.nodeEnd+(page.nodeEnd-old.nodeEnd);
         page.recordEnd=prior.recordEnd+length;
         page.directoryEnd=prior.directoryEnd+(page.directoryEnd-old.directoryEnd);
         return page;
@@ -101,12 +113,13 @@ struct PageWriter {
         FilePage page;
         uint64_t digest=seed;
         auto cursor=files.begin();
+        const bool retainedPaths=!spool.pages.empty() && same_paths(files,spool);
         for (size_t ordinal=0;ordinal<total;ordinal+=FilePage::rows) {
             size_t index=ordinal/FilePage::rows;
             size_t count=std::min(FilePage::rows,total-ordinal);
             if (spool.partial() && index!=spool.selected) {
                 page=retained(index,page);
-            } else if (spool.stable && !spool.pages.empty() && reusable(it,ordinal,count)) {
+            } else if (retainedPaths && reusable(it,ordinal,count,spool.relative)) {
                 page=retained(index,page);
                 std::advance(it,count);
             } else {

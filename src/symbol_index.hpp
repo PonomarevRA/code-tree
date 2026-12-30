@@ -15,7 +15,8 @@ Id find_stable(const Snapshot& graph,std::span<const Id> candidates,Text key);
 
 // Declaration summaries are decoded independently against the pinned graph.
 std::string pack_summary(const Facts& facts,Text raw);
-std::string unpack_summary(Text bytes,const Snapshot& graph,Id base,Id count);
+std::string unpack_summary(Text bytes,const Snapshot& graph,Id base,Id count,
+                           const std::vector<bool>& methods={});
 
 // The sorted name permutation is independent of the fact directory. Resolve
 // names from the pinned graph to avoid another on-disk copy of every string.

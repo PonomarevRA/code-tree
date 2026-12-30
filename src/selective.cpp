@@ -3,6 +3,9 @@
 #include "objects.hpp"
 #include "resolution/dependency_scope.hpp"
 #include "resolution/method_slice.hpp"
+#include "resolution/csharp_catalog.hpp"
+#include "storage/consumers.hpp"
+#include "resolution/csharp_providers.hpp"
 
 namespace ct::storage {
 namespace {
@@ -187,6 +190,18 @@ Bound bind_selected(const Files& files,Spool& spool,const Options& options,Activ
             methodsToKeep.candidates_for_slice(facts,unit,spool,selected,stats);
             continue;
         }
+        // A field's lexical receiver does not name its declared type.
+        // Let the demand resolver discover virtual targets through the
+        // field, including concrete leaves without a matching method.
+        if (std::any_of(unit.needs.begin(),unit.needs.end(),
+                [](Text key){ return key.starts_with("cs:f:"); })) {
+            if (options.languages || options.syntax || options.structure) return {};
+            for (const auto& item:dirty)
+                if (!entries[item.first]->first.ends_with(".cs")) return {};
+            auto keep=resolution::requested_methods(files,spool,*spool.graph,stats);
+            resolution::CSharpCatalog catalog(spool,*spool.graph,stats,keep);
+            return catalog.bind(files);
+        }
         methods(facts,entries,spool,selected,stats);
         for (auto& key:unit.needs) {
             if (key.starts_with("cs:t:") || key.starts_with("cs:m:")) continue;
@@ -195,6 +210,8 @@ Bound bind_selected(const Files& files,Spool& spool,const Options& options,Activ
                 // all applicable subclasses. Use the full declaration pass.
                 std::set<Id> matches;
                 candidates(spool,key,matches,stats);
+                if (matches.empty())
+                    candidates(spool,consumers::hierarchy_alias(key),matches,stats);
                 if (!matches.empty()) return {};
             } else candidates(spool,key,selected,stats);
         }
@@ -253,39 +270,54 @@ static bool relocate(const Snapshot& graph,Id base,const std::vector<Node>& node
     return true;
 }
 
-// Match publish_stream's stable per-caller order, including unresolved tails.
-// The patcher accepts a narrower set of replacements than the binding pass.
+// Redistribute sites inside a single file, preserving publish_stream's
+// per-caller order and unresolved tails. A net shift would also renumber
+// sites in untouched files, which requires the streaming writer.
+static bool caller_ranges(const Graph& group,Id base,const Snapshot& graph,
+                          std::vector<Id>& cursors,CoordinateEdits& edits) {
+    if (group.nodes.empty()) return group.edges.empty();
+    if (group.edges.size()>=unknown) return false;
+    for (const auto& edge:group.edges) ++cursors.at(edge.source);
+    size_t first=graph.node(base).first;
+    size_t end=first;
+    for (Id i=0;i<group.nodes.size();++i) {
+        const auto& node=group.nodes[i];
+        if (!same_node(graph,base+i,node)) return false;
+        auto old=graph.node(base+i);
+        if (old.first!=end) return false;
+        end+=old.count;
+        auto count=cursors[i]+node.unresolved.size();
+        if (first>graph.sites() || count>graph.sites()-first) return false;
+        if (first!=old.first || count!=old.count)
+            edits.callers.push_back({base+i,Id(first),Id(count)});
+        if (old.line!=node.line || old.column!=node.column)
+            edits.positions.push_back({base+i,node.line,node.column});
+        cursors[i]=Id(first);
+        first+=count;
+    }
+    return first==end;
+}
+
+// Compare by absolute slot so a site changing only its owner is not skipped.
 bool changed_calls(const Bound& groups,const Files& files,const Snapshot& graph,std::vector<CallPatch>& changes,
                    CoordinateEdits& coordinates) {
     for (auto& [path,group]:groups) {
         Id base=files.at(path).old;
         auto& positions=coordinates.positions;
         auto before=positions.size();
-        std::vector<Id> used(group.nodes.size());
+        std::vector<Id> cursors(group.nodes.size());
+        if (!caller_ranges(group,base,graph,cursors,coordinates)) return false;
         auto compare=[&](Id local,Id target,const Site& site) {
             Id source=base+local;
-            auto node=graph.node(source);
-            auto& cursor=used.at(local);
-            if (cursor>=node.count) return false;
-            Id index=node.first+cursor++;
+            Id index=cursors[local]++;
             auto old=graph.call(index);
-            if (old.target!=target || old.line!=site.line || old.column!=site.column ||
+            if (old.source!=source || old.target!=target || old.line!=site.line || old.column!=site.column ||
                 graph.text(old.name)!=site.name || graph.text(old.reason)!=site.reason)
                 changes.push_back({index,{source,target,site}});
-            return true;
         };
-        for (auto& edge:group.edges)
-            if (!compare(edge.source,edge.target,edge.site)) return false;
-        for (Id i=0;i<group.nodes.size();++i) {
-            auto& node=group.nodes[i];
-            if (!same_node(graph,base+i,node)) return false;
-            for (auto& site:node.unresolved)
-                if (!compare(i,unknown,site)) return false;
-            auto old=graph.node(base+i);
-            if (used[i]!=old.count) return false;
-            if (old.line!=node.line || old.column!=node.column)
-                positions.push_back({base+i,node.line,node.column});
-        }
+        for (const auto& edge:group.edges) compare(edge.source,edge.target,edge.site);
+        for (Id i=0;i<group.nodes.size();++i)
+            for (const auto& site:group.nodes[i].unresolved) compare(i,unknown,site);
         if (positions.size()!=before && !relocate(graph,base,group.nodes,coordinates)) return false;
     }
     return true;

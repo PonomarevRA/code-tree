@@ -40,7 +40,11 @@ void publish_delta(Files& files,Spool& spool,const Options& options,Activity& st
             }
             stats.fastUpdate=true;
             stats.reused=spool.partial()?spool.cached_files:files.size();
-            stats.graph=graph.replace_metadata(ready,options.previous,json);
+            // Older snapshots may need group reserves even with identical sites.
+            auto pages=graph.replace_metadata(ready,options.previous,json);
+            stats.graph=pages.graph;
+            stats.callBlocks=pages.callBlocks;
+            stats.reverseBlocks=pages.reverseBlocks;
             return;
         }
     }

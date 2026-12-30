@@ -1,6 +1,6 @@
 #include "symbol_index.hpp"
 #include "facts.hpp"
-#include "csharp_facts.hpp"
+#include "csharp_wire.hpp"
 
 namespace ct {
 namespace {
@@ -22,43 +22,16 @@ struct Compact {
 struct Cursor {
     Reader data;
     Id number() { return data.count(); }
+    // Skip a projected method using exactly the schema used by Restore.
+    Id ordinal() { return number()-1; }
+    void method(Id) { number(); }
     Text text() { return data.take(number()); }
 };
 
-// Keep one schema for compression and expansion. The fields match
-// cs::signatures in csharp_facts.hpp, including locals and visible fields.
+// Project and restore the same declaration stream, including local functions.
 template<class Transfer> void declarations(Transfer& wire) {
-    for (Id types=wire.number();types;--types) wire.text();
-    for (Id imports=wire.number();imports;--imports) wire.text();
-    while (!wire.empty()) {
-        Id id=wire.ordinal();
-        if (id==cs::type_record) {
-            wire.ordinal(); // type node
-            wire.text(); // qualified name
-            wire.number(); // type flags
-            for (Id parameters=wire.number();parameters;--parameters) wire.text();
-            for (Id bases=wire.number();bases;--bases) wire.text();
-            continue;
-        }
-        if (id==unknown) {
-            wire.text(); // owner
-            wire.text(); // field
-            wire.text(); // type
-            wire.number();
-            continue;
-        }
-        wire.ordinal(); // parent
-        wire.method(id);
-        wire.number(); // method flags
-        wire.number(); // virtual slot flags
-        wire.text(); // explicit interface
-        for (Id generics=wire.number();generics;--generics) wire.text();
-        for (Id parameters=wire.number();parameters;--parameters) {
-            wire.text(); // name
-            wire.text(); // type
-            wire.number(); // parameter flags
-        }
-    }
+    cs::declaration_header(wire);
+    while (!wire.empty()) cs::declaration_body(wire,wire.ordinal());
 }
 
 struct Project {
@@ -142,7 +115,8 @@ std::string pack_summary(const Facts& facts,Text raw) {
 }
 
 // Expand one selected summary. No reference to another file's summary is needed.
-std::string unpack_summary(Text bytes,const Snapshot& graph,Id base,Id count) {
+std::string unpack_summary(Text bytes,const Snapshot& graph,Id base,Id count,
+                           const std::vector<bool>& methods) {
     Reader record{bytes};
     auto mode=record.take(1)[0];
     auto raw=codec::unpack_record(record.data);
@@ -150,7 +124,19 @@ std::string unpack_summary(Text bytes,const Snapshot& graph,Id base,Id count) {
     if (mode!=1) throw std::runtime_error("bad summary format");
     Reader row{raw};
     Restore expansion{{{row.text()}},graph,base,count,{}};
-    declarations(expansion);
+    cs::declaration_header(expansion);
+    while (!expansion.empty()) {
+        Id id=expansion.input.ordinal();
+        if (id!=cs::type_record && id!=unknown) {
+            if (id>=count || uint64_t(base)+id>=graph.size()) throw std::runtime_error("bad summary method");
+            if (!methods.empty() && !methods.at(base+id)) {
+                cs::declaration_body(expansion.input,id);
+                continue;
+            }
+        }
+        expansion.output.number(id);
+        cs::declaration_body(expansion,id);
+    }
     Writer output;
     output.text(expansion.output.data);
     output.data.append(row.data);

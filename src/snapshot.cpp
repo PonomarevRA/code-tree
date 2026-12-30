@@ -2,7 +2,8 @@
 #include "archive_session.hpp"
 #include "graph/reverse_segments.hpp"
 #include "graph/format.hpp"
-#include "storage/scratch.hpp"
+#include "graph/insertion.hpp"
+#include "graph/edge_blocks.hpp"
 #include <algorithm>
 #include <bit>
 #include <numeric>
@@ -158,42 +159,8 @@ constexpr size_t widths[]={sizeof(Vertex),sizeof(Call),sizeof(Id),sizeof(Id)};
 
 // Write one section at a time so encoding need not duplicate the entire graph.
 // The body checksum covers directories and encoded bytes, including codec tags.
-struct PackedCalls {
-    std::vector<uint64_t> starts;
-    std::string payload;
-    std::vector<Call> buffer;
-    storage::Scratch spool;
-    bool pad=false;
-
-    // The directory precedes all call blocks. Replay completed batches in
-    // order and emit the final partial batch directly from the encoder.
-    void replay(const auto& emit) const {
-        spool.replay(emit);
-        if (!payload.empty()) emit(payload);
-    }
-
-    // At most one uncompressed call block is retained.
-    void flush() {
-        if (buffer.empty()) return;
-        starts.push_back(spool.size()+payload.size());
-        codec::block(payload,bytes(buffer),sizeof(Call),pad);
-        if (payload.size()>=64*1024) {
-            spool.write(payload);
-            payload.clear();
-        }
-        buffer.clear();
-    }
-
-    // Include an end offset, then account for the directory itself.
-    void finish() {
-        flush();
-        starts.push_back(spool.size()+payload.size());
-        for (auto& pos:starts) pos+=starts.size()*sizeof(uint64_t);
-    }
-};
-
-WriteStats write_snapshot(BlockWriter& stream, Header header, const Sections& sections,
-                    const PackedCalls* calls) {
+WriteStats write_snapshot(BlockWriter& stream,Header header,const Sections& sections,
+                          const EdgeBlocks* calls,const EdgeBlocks* reverse) {
     size_t position=sizeof(header);
     header.body_check=basis;
     stream.write(reinterpret_cast<const char*>(&header),sizeof(header));
@@ -205,14 +172,13 @@ WriteStats write_snapshot(BlockWriter& stream, Header header, const Sections& se
     for (size_t i=0;i<sections.size();++i) {
         // The segmented layout keeps the logical edge count in the header. The extra word
         // prefixes the reverse section only, including for an empty graph.
-        if (i==2 && header.version==graph_format::segmented) {
+        if (i==2 && graph_format::layout(header.version)==graph_format::segmented) {
             Id slots=checked(sections[i].size()/sizeof(Id));
             emit(Text(reinterpret_cast<const char*>(&slots),sizeof(slots)));
         }
-        if (calls && i==1) {
-            emit(bytes(calls->starts));
-            calls->replay(emit);
-        } else if (i<4) emit(codec::numbers(sections[i],widths[i],graph_format::uses_padding(header.version) && i<3));
+        if (calls && i==1) calls->replay(emit);
+        else if (reverse && i==2) reverse->replay(emit);
+        else if (i<4) emit(codec::numbers(sections[i],widths[i],graph_format::uses_padding(header.version) && i<3));
         else emit(codec::strings(sections[i]));
         // A few bytes of compression drift in calls must not move the entire
         // reverse table, location index and string pool on every update.
@@ -225,17 +191,17 @@ WriteStats write_snapshot(BlockWriter& stream, Header header, const Sections& se
 }
 
 // Reserve the output directory exclusively. A reader sees graph.ctg only after close.
-WriteStats save(const fs::path& folder, Header header, const Sections& sections,const PackedCalls* calls=nullptr,
-                const fs::path& previous={}) {
+WriteStats save(const fs::path& folder, Header header, const Sections& sections,const EdgeBlocks* calls=nullptr,
+                const EdgeBlocks* reverse=nullptr,const fs::path& previous={}) {
     if (ArchiveSession::writing(folder)) {
         BlockWriter stream(folder/"graph.ctg",{});
-        return write_snapshot(stream,header,sections,calls);
+        return write_snapshot(stream,header,sections,calls,reverse);
     }
     if (!fs::create_directories(folder)) throw std::runtime_error("output exists");
     const auto temp=folder/"graph.partial";
     try {
         BlockWriter stream(temp,previous.empty()?previous:previous/"graph.ctg");
-        auto stats=write_snapshot(stream,header,sections,calls);
+        auto stats=write_snapshot(stream,header,sections,calls,reverse);
         fs::rename(temp,folder/"graph.ctg");
         return stats;
     } catch (...) {
@@ -264,13 +230,27 @@ namespace {
 // encoded calls. No project-wide Node, Edge or source arrays are required.
 struct Appender {
     Strings strings;
-    PackedCalls calls;
+    storage::Scratch spool;
+    EdgeBlocks calls;
+    const Table<Call>* priorCalls;
+    std::vector<Call> buffer;
     std::vector<Vertex> nodes;
     std::vector<Id> targets, reverse, locations;
     std::vector<Id> degrees;
     Id edges=0, consumed=0;
 
-    explicit Appender(Id total):degrees(total) { nodes.reserve(total); }
+    Appender(Id total,bool padded,const Snapshot* base):
+        calls(padded,&spool),priorCalls(base?&base->call_pages():nullptr),degrees(total) {
+        nodes.reserve(total);
+        buffer.reserve(codec::rows);
+    }
+
+    // Forward sites arrive in final order. Hold only the current uncompressed page.
+    void flush() {
+        if (buffer.empty()) return;
+        calls.append<Call>(buffer,priorCalls);
+        buffer.clear();
+    }
 
     // Freeze each declaration as a compact vertex before any edge strings enter the pool.
     void declare(const Node& n) {
@@ -287,8 +267,8 @@ struct Appender {
             ++edges;
         }
         targets.push_back(target);
-        calls.buffer.push_back({caller,target,s.line,s.column,strings.add(s.name),strings.add(s.reason)});
-        if (calls.buffer.size()==codec::rows) calls.flush();
+        buffer.push_back({caller,target,s.line,s.column,strings.add(s.name),strings.add(s.reason)});
+        if (buffer.size()==codec::rows) flush();
     }
 
     // Stable scatter retains parallel sites and avoids a graph-wide edge sort.
@@ -320,7 +300,7 @@ struct Appender {
     // Reuse degree counters as cursors once all forward destinations are known.
     void finish(bool segmented) {
         if (nodes.size()!=degrees.size() || consumed!=nodes.size()) throw std::runtime_error("missing declarations");
-        calls.finish();
+        flush();
         size_t offset=0,start=0;
         for (Id i=0;i<nodes.size();++i) {
             auto& n=nodes[i];
@@ -353,13 +333,15 @@ struct Appender {
 };
 }
 
-// Small builds use the compact layout unless segmentation was requested.
+// Publish the stable forward scatter and reverse slot order. Reuse checks
+// run on the final numeric rows, after any declaration or string remapping.
 WriteStats publish_stream(const fs::path& folder,Id total,Declarations declare,NextGroup next,Metadata meta,
-                          const fs::path& previous,bool indexed,bool segmented) {
-    Appender writer(total);
+                          const fs::path& previous,bool indexed,bool segmented,
+                          const Snapshot* base,Activity* activity) {
     Id version=indexed && total>=4096 ? graph_format::padded : graph_format::compact;
     if (segmented) version=graph_format::segmented;
-    writer.calls.pad=graph_format::uses_padding(version);
+    bool padded=graph_format::uses_padding(version);
+    Appender writer(total,padded,base);
     declare([&](const Node& n){ writer.declare(n); });
     for (;;) {
         Graph group;
@@ -368,11 +350,28 @@ WriteStats publish_stream(const fs::path& folder,Id total,Declarations declare,N
     }
     Id sites=checked(writer.targets.size());
     writer.finish(segmented);
+    auto callBlocks=writer.calls.finish();
+    EdgeBlocks reverse(padded);
+    if (base || padded) {
+        // Use final slot indices, including segment slack. A new declaration
+        // can shift caller IDs without changing the incoming site sequence.
+        std::span<const Id> slots=writer.reverse;
+        while (!slots.empty()) {
+            auto count=std::min(codec::rows,slots.size());
+            reverse.append(slots.first(count),base?&base->reverse_pages():nullptr);
+            slots=slots.subspan(count);
+        }
+        auto reverseBlocks=reverse.finish();
+        if (activity && base) {
+            activity->callBlocks=callBlocks;
+            activity->reverseBlocks=reverseBlocks;
+        }
+    }
     auto json=meta({total,writer.edges,sites-writer.edges});
     Header header{graph_format::magic,version,writer.strings.add(json),total,writer.edges,sites,
                   checked(writer.strings.pool.size()),checksum(json),basis};
     return save(folder,header,{bytes(writer.nodes),{},bytes(writer.reverse),bytes(writer.locations),
-                        writer.strings.pool},&writer.calls,previous);
+                        writer.strings.pool},&writer.calls,(base || padded)?&reverse:nullptr,previous);
 }
 
 // Inspect the opened descriptor itself. A replaced pathname cannot change its length.
@@ -409,58 +408,88 @@ GraphFile::GraphFile(const fs::path& path) {
     }
 }
 
-// Only validate the table boundaries at open. Full validation is an explicit command.
+// Validate regular section bounds and any redirect directory before exposing
+// page lookups. Payload validation is still lazy until an explicit verify.
 Snapshot::Snapshot(const fs::path& folder):mapping_(folder/"graph.ctg") {
     auto bytes=range();
     header_=bytes.take(sizeof(Header)).field<Header>();
     graph_format::validate(header_);
-    bool padded=graph_format::uses_padding(header_.version);
+    if (header_.version==graph_format::inserted) {
+        auto delta=std::make_shared<Insertion>();
+        delta->open(bytes,header_);
+        insertion=std::move(delta);
+    }
+    const auto& physical=insertion?insertion->info.base:header_;
+    auto bodySize=bytes.size()+sizeof(Header);
+    bool padded=graph_format::uses_padding(physical.version);
     auto align_section=[&] {
         if (!padded) return;
-        size_t offset=range().size()-bytes.size();
+        size_t offset=bodySize-bytes.size();
         size_t n=(boundary-offset%boundary)%boundary;
         bytes.take(n).visit([](Text padding) {
             if (padding.find_first_not_of(char(0))!=Text::npos)
                 throw std::runtime_error("invalid section padding");
         });
     };
-    nodes_.take(bytes,header_.nodes,padded);
+    nodes_.take(bytes,physical.nodes,padded);
     align_section();
-    calls_.take(bytes,header_.sites,padded);
+    calls_.take(bytes,physical.sites,padded);
     align_section();
-    reverseSlots_=header_.edges;
+    reverseSlots_=physical.edges;
     if (segmented()) {
         reverseSlots_=bytes.take(sizeof(Id)).field<Id>();
-        if (!reverse_segments::valid_size(size(),edges(),reverseSlots_))
+        if (!reverse_segments::valid_size(physical.nodes,physical.edges,reverseSlots_))
             throw std::runtime_error("invalid reverse slot count");
     }
+    if (insertion) insertion->validate_slots(reverseSlots_);
     reverse_.take(bytes,reverseSlots_,padded);
     align_section();
-    locations_.take(bytes,header_.nodes);
+    locations_.take(bytes,physical.nodes);
     align_section();
     encodedPool_=bytes;
-    pages_.take(bytes,header_.bytes);
+    pages_.take(bytes,physical.bytes);
+    if (header_.version & graph_format::redirected) {
+        encodedPool_=encodedPool_.slice(0,encodedPool_.size()-bytes.size());
+        calls_.take_overflow(bytes);
+        reverse_.take_overflow(bytes);
+        if (!calls_.directory().overflow().size() && !reverse_.directory().overflow().size())
+            throw std::runtime_error("empty edge redirects");
+    }
     if (!bytes.empty()) throw std::runtime_error("trailing snapshot bytes");
     if (checksum(metadata())!=header_.meta_check) throw std::runtime_error("damaged metadata");
 }
 
-bool Snapshot::segmented() const { return header_.version==graph_format::segmented; }
+bool Snapshot::segmented() const { return graph_format::layout(header_.version)==graph_format::segmented; }
+
+// Keep physical lookups in the hot inline path for regular snapshots.
+Vertex Snapshot::inserted_node(Id id) const { return insertion->node(nodes_,id); }
+Call Snapshot::inserted_call(Id id) const { return insertion->call(calls_,id); }
+Id Snapshot::inserted_rank(Id rank) const { return insertion->location(locations_,rank); }
+Id Snapshot::inserted_site(Id slot) const { return insertion->reverse(reverse_,reverseSlots_,slot); }
+Id Snapshot::reverse_slots() const {
+    return reverseSlots_+(insertion?insertion->info.incomingCount:0);
+}
 
 // An interned duplicate metadata value may refer to an earlier string.
 bool Snapshot::can_replace_metadata() const {
-    return size_t(header_.metadata)+4+metadata().size()==header_.bytes;
+    return !insertion && size_t(header_.metadata)+4+metadata().size()==header_.bytes;
 }
 
-// Copy numeric sections and unchanged string pages verbatim. Recalculate
-// the end offsets of the last page and the empty pages spanned by its tail.
-WriteStats Snapshot::replace_metadata(const fs::path& folder,const fs::path& previous,Text json) const {
-    return rewrite(folder,previous,json,{});
+// Keep the numeric rows and unchanged string pages. Older physical edge
+// groups acquire the same reserve as a fresh build during the rewrite.
+PatchStats Snapshot::replace_metadata(const fs::path& folder,const fs::path& previous,Text json) const {
+    std::array<codec::Replacements,4> changes;
+    return rewrite(folder,previous,json,changes);
 }
 
 // Reuse unaffected location and string pages when edited numeric sections
-// change length. Section boundaries must match a canonical full publication.
-WriteStats Snapshot::rewrite(const fs::path& folder,const fs::path& previous,Text json,
-                             const std::array<codec::Replacements,4>& changes) const {
+// change length. A sparse overflow keeps the old slots and moves only the
+// oversized payloads after the pool, under the same body checksum.
+PatchStats Snapshot::rewrite(const fs::path& folder,const fs::path& previous,Text json,
+                             std::array<codec::Replacements,4>& changes) const {
+    // Plan the two directions independently before splicing the physical slots.
+    auto outgoing=align_edge_edits(calls_,sites(),changes[1]);
+    auto incoming=align_edge_edits(reverse_,reverse_slots(),changes[2]);
     auto tail=pages_.changed_tail(header_.metadata,json);
     size_t page=header_.metadata/codec::page;
     size_t count=(size_t(header_.bytes)+codec::page-1)/codec::page;
@@ -470,6 +499,8 @@ WriteStats Snapshot::rewrite(const fs::path& folder,const fs::path& previous,Tex
     if (!ArchiveSession::writing(folder) && !fs::create_directory(folder)) throw std::runtime_error("output exists");
     BlockWriter output(folder/"graph.ctg",previous/"graph.ctg");
     auto h=header_;
+    h.version=graph_format::layout(h.version);
+    if (!outgoing.empty() || !incoming.empty()) h.version|=graph_format::redirected;
     h.meta_check=checksum(json);
     h.body_check=basis;
     output.write(reinterpret_cast<const char*>(&h),sizeof(h));
@@ -495,11 +526,17 @@ WriteStats Snapshot::rewrite(const fs::path& folder,const fs::path& previous,Tex
     for (size_t i=page;i<count;++i) emit({reinterpret_cast<const char*>(&end),8});
     encodedPool_.slice((count+1)*8,start-(count+1)*8).visit(emit);
     emit(tail);
-    return output.finish({reinterpret_cast<const char*>(&h),sizeof(h)});
+    if (h.version & graph_format::redirected) {
+        outgoing.write(emit);
+        incoming.write(emit);
+    }
+    auto graph=output.finish({reinterpret_cast<const char*>(&h),sizeof(h)});
+    return {graph,outgoing.changed(changes[1]),changes[0].size(),incoming.changed(changes[2]),changes[3].size()};
 }
 
 // Validate both length prefix and payload, even for a malformed snapshot.
 Text Snapshot::text(Id offset) const {
+    if (insertion && offset>=insertion->info.base.bytes) return insertion->text(offset);
     return pages_.text(offset);
 }
 
@@ -527,7 +564,7 @@ Id Snapshot::find(Text key) const {
     Id first=0,last=size();
     while (first<last) {
         Id mid=first+(last-first)/2;
-        Id id=locations_[mid];
+        Id id=location(mid);
         auto n=node(id);
         auto here=std::tuple(text(n.file),n.line,n.column);
         if (here==needle) return id;
@@ -568,7 +605,7 @@ void Snapshot::verify() const {
     // one binary search per vertex and avoids re-decoding distant blocks.
     std::tuple<Text,Id,Id> previous;
     for (Id i=0;i<size();++i) {
-        auto n=node(locations_[i]);
+        auto n=node(location(i));
         auto key=std::tuple(text(n.file),n.line,n.column);
         if (i && key<=previous) throw std::runtime_error("invalid location order");
         previous=key;
@@ -578,15 +615,15 @@ void Snapshot::verify() const {
     VerifiedTargets targets;
     for (Id i=0;i<size();++i) {
         auto n=node(i);
-        if (!n.line || !n.column || n.first!=out || n.reverse!=slot)
+        if (!n.line || !n.column || n.first!=out || (!insertion && n.reverse!=slot))
             throw std::runtime_error("invalid declaration index");
         for (Id field:{n.file,n.name,n.kind,n.signature,n.provider}) check_utf8(text(field));
         out+=n.count;
         in+=n.incoming;
         slot+=n.incoming;
-        if (out>sites() || in>header_.edges || slot>reverseSlots_)
+        if (out>sites() || in>header_.edges || size_t(n.reverse)+n.incoming>reverse_slots())
             throw std::runtime_error("invalid degree");
-        if (segmented() && reverse_segments::ends_after(i,size())) {
+        if (!insertion && segmented() && reverse_segments::ends_after(i,size())) {
             start+=reverse_segments::capacity(slot-start);
             if (start>reverseSlots_) throw std::runtime_error("invalid reverse segment");
             for (;slot<start;++slot)
@@ -614,6 +651,6 @@ void Snapshot::verify() const {
             prior=site;
         }
     }
-    if (out!=sites() || in!=header_.edges || in!=bound || slot!=reverseSlots_) throw std::runtime_error("invalid totals");
+    if (out!=sites() || in!=header_.edges || in!=bound || (!insertion && slot!=reverseSlots_)) throw std::runtime_error("invalid totals");
 }
 }

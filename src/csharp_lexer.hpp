@@ -2,6 +2,7 @@
 #include "model.hpp"
 #include <algorithm>
 #include <memory>
+#include <map>
 #include <sys/mman.h>
 #include <cctype>
 #include <stdexcept>
@@ -119,7 +120,12 @@ public:
     }
 };
 
+// Optional, trace-only views of top-level holes keyed by the string token.
+// Neither the graph token stream nor the persisted facts include the bodies.
+using Interpolations=std::map<Index,std::vector<Token>>;
+
 class Lexer {
+    Interpolations* holes=nullptr;
     struct Branch { bool parent, taken, last; };
     std::vector<Branch> branches;
     Names symbols;
@@ -273,7 +279,15 @@ class Lexer {
                 while (ch()=='{') { advance(); ++braces; }
                 // Ordinary strings escape braces by doubling them.
                 bool opens=width>1 ? braces>=dollars : braces%2==1;
-                if (opens) interpolation(depth+1);
+                if (opens) {
+                    auto begin=pos;
+                    Token field{{},line,column};
+                    interpolation(depth+1);
+                    if (holes && !depth) {
+                        field.text=text.substr(begin,pos-begin-1);
+                        (*holes)[tokens.size()].push_back(field);
+                    }
+                }
                 continue;
             }
             if (width > 1) {
@@ -381,7 +395,8 @@ public:
     }
 
     // Inactive code may contain unbalanced syntax and must be skipped before tokenization.
-    Tokens run(bool retainSpans=false) {
+    Tokens run(bool retainSpans=false,Interpolations* fields=nullptr) {
+        holes=fields;
         // Every token consumes at least one byte. Reserve only virtual space
         // for large inputs, avoiding simultaneous old and new token arrays.
         if (text.size()>=(256u<<10)) tokens.reserve(text.size());

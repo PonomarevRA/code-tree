@@ -5,8 +5,8 @@ title: "Code Tree: Incremental code graphs for multilingual static analysis"
 authors:
   - name: PonomarevRA
     website: "https://github.com/PonomarevRA"
-version: "0.1.4"
-date-released: 2026-12-28
+version: "0.1.5"
+date-released: 2026-12-30
 license: MIT
 repository-code: "https://github.com/PonomarevRA/code-tree"
 url: "https://github.com/PonomarevRA/code-tree"

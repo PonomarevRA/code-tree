@@ -27,10 +27,12 @@ struct Vertex {
 };
 struct Call { Id source, target, line, column, name, reason; };
 struct PositionPatch { Id id,line,column; };
+struct CallerPatch { Id id,first,count; };
 struct CallPatch { Id index; Edge replacement; };
 struct CoordinateEdits {
     std::vector<PositionPatch> positions;
     std::vector<std::pair<Id,Id>> locations;
+    std::vector<CallerPatch> callers;
 };
 struct PatchStats {
     WriteStats graph;
@@ -69,7 +71,7 @@ public:
 
 // Copy a record without assuming alignment or the lifetime of mapped C++ objects.
 template<class T> class Table {
-    static constexpr size_t rowsLimit=codec::rows*sizeof(T)*2+32;
+    static constexpr size_t rowsLimit=codec::block_limit<T>;
     codec::Directory blocks_;
     size_t count_=0;
     uint64_t serial_=0;
@@ -112,6 +114,15 @@ template<class T> class Table {
 public:
     bool padded() const { return padded_; }
     const codec::Directory& directory() const { return blocks_; }
+    // Reuse a compressed page only when the complete new rows, final-page
+    // length and codec layout agree. The returned range borrows this snapshot.
+    codec::Range matching_page(size_t block,std::span<const T> rows,bool padded) const {
+        const auto first=block*codec::rows;
+        if (padded!=padded_ || first>=count_ ||
+            rows.size()!=std::min(codec::rows,count_-first)) return {};
+        if (std::memcmp(packed(first).words.data(),rows.data(),rows.size_bytes())) return {};
+        return blocks_.range(block);
+    }
     // Claim a complete table and advance to the next region.
     void take(codec::Range& rest, Id count,bool padded=false) {
         padded_=padded;
@@ -119,6 +130,8 @@ public:
         serial_=codec::generation();
         blocks_.take(rest,(count_+codec::rows-1)/codec::rows);
     }
+    // Attach the optional index only after the ordinary tables have been read.
+    void take_overflow(codec::Range& body) { blocks_.take_overflow(body,count_,rowsLimit); }
     // Copy a contiguous range while each decoded slot is still pinned by
     // this thread. Never expose the cache storage to a caller.
     void copy_rows(size_t index,std::span<T> output) const {
@@ -140,16 +153,22 @@ public:
 };
 
 class Snapshot {
+    friend struct Insertion;
     GraphFile mapping_;
     Header header_;
     Table<Vertex> nodes_;
     Table<Call> calls_;
     Table<Id> reverse_, locations_;
     Id reverseSlots_=0;
+    std::shared_ptr<const struct Insertion> insertion;
+    Vertex inserted_node(Id) const;
+    Call inserted_call(Id) const;
+    Id inserted_rank(Id) const;
+    Id inserted_site(Id) const;
     codec::Range encodedPool_;
     codec::StringPages pages_;
-    WriteStats rewrite(const fs::path& folder,const fs::path& previous,Text json,
-                       const std::array<codec::Replacements,4>& changes) const;
+    PatchStats rewrite(const fs::path& folder,const fs::path& previous,Text json,
+                       std::array<codec::Replacements,4>& changes) const;
 public:
     explicit Snapshot(const fs::path& folder);
     // Returned views expire when the mapping closes.
@@ -163,19 +182,22 @@ public:
     // The segmented layout reserves unused slots between target groups. Vertex::reverse
     // indexes physical slots, while edges() always counts live references.
     bool segmented() const;
-    Id reverse_slots() const { return reverseSlots_; }
+    Id reverse_slots() const;
     bool can_replace_metadata() const;
-    WriteStats replace_metadata(const fs::path& folder,const fs::path& previous,Text json) const;
-    // The caller must have verified that declarations and per-caller counts
-    // are unchanged. False requests a full build before opening any output.
+    // A metadata-only update can still migrate physical edge groups.
+    PatchStats replace_metadata(const fs::path& folder,const fs::path& previous,Text json) const;
+    // The caller verifies declarations and supplies any redistributed caller
+    // ranges. File totals must match. False requests a full build before output.
     bool patch_calls(const fs::path& folder,const fs::path& previous,Text json,
                      const std::vector<CallPatch>& edits,PatchStats& stats,
                      const CoordinateEdits& editsByFile={}) const;
     Id sites() const { return header_.sites; }
-    Vertex node(Id index) const { return nodes_[index]; }
-    Call call(Id index) const { return calls_[index]; }
-    Id location(Id index) const { return locations_[index]; }
-    Id incoming(Id index) const { return reverse_[index]; }
+    const Table<Call>& call_pages() const { return calls_; }
+    const Table<Id>& reverse_pages() const { return reverse_; }
+    Vertex node(Id index) const { return insertion?inserted_node(index):nodes_[index]; }
+    Call call(Id index) const { return insertion?inserted_call(index):calls_[index]; }
+    Id location(Id index) const { return insertion?inserted_rank(index):locations_[index]; }
+    Id incoming(Id index) const { return insertion?inserted_site(index):reverse_[index]; }
     // Public keys are file:line:column, stable inside this snapshot only.
     std::string key(Id index) const;
     Id find(Text key) const;

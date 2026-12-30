@@ -36,6 +36,35 @@ class DependencyScope {
         }
     }
 
+    // A TypeScript T: key is local to a single source file. A static receiver
+    // never dispatches into descendants. If every ancestor is local too, no
+    // external alias can change nominal lookup. A foreign posting, even a
+    // bucket collision, conservatively requests the full typed closure.
+    bool local_static(Id id,const Facts& facts) {
+        if (facts.objects.empty()) return false;
+        std::unordered_set<std::string> keys;
+        Reader body{facts.objects};
+        Reader declarations{body.text()};
+        while (!declarations.empty()) {
+            auto row=objects::Declaration::load(declarations);
+            if (row.flags&(objects::type|objects::parent|objects::implements))
+                keys.insert(row.key);
+        }
+        while (!body.empty()) {
+            auto access=objects::Access::load(body);
+            if (access.receiver.previous!=unknown || !(access.receiver.mode&objects::shared))
+                return false;
+            keys.insert(access.receiver.key);
+        }
+        for (const auto& key:keys) {
+            if (!key.starts_with("T:")) return false;
+            std::set<Id> providers;
+            candidates(spool,"obj:"+key,providers,stats);
+            if (!providers.empty() && (providers.size()!=1 || *providers.begin()!=id)) return false;
+        }
+        return true;
+    }
+
     // Both stem and index providers must be present for directory fallback.
     void imports(const Facts& facts) {
         Reader in{facts.modules};
@@ -75,12 +104,15 @@ public:
 
     // Reuse expanded summaries in the declaration pass. A very wide family
     // returns to the bounded streaming scan before retaining too many nodes.
+    // Only the proven single-member edit can skip unrelated TS exports.
     template<class Read>
     bool expand(const Entries& entries,const std::map<Id,Facts>& dirty,
-                std::map<Id,Facts>& loaded,Read read) {
-        for (auto& [id,facts]:dirty) {
-            if (!typed_provider(entries.at(id)->first)) continue;
-            accesses(facts);
+                std::map<Id,Facts>& loaded,Read read,bool singleMember=false) {
+        bool local=singleMember && dirty.size()==1 &&
+                   local_static(dirty.begin()->first,dirty.begin()->second);
+        if (!local) {
+            for (auto& [id,facts]:dirty)
+                if (typed_provider(entries.at(id)->first)) accesses(facts);
         }
         size_t budget=16u<<20;
         for (size_t i=0;i<pending.size();++i) {
@@ -105,7 +137,7 @@ public:
                 continue;
             }
             forwarders(*facts);
-            object_keys(*facts,chained,[&](Text key){ follow("obj:"+std::string(key)); });
+            if (!local) object_keys(*facts,chained,[&](Text key){ follow("obj:"+std::string(key)); });
         }
         // Import edges need the module anchor only. A class in an imported
         // file participates in dispatch only when its name was also reached

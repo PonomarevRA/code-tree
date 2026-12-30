@@ -37,6 +37,12 @@ struct Spool {
     // the final short group. Recomputed suffixes are transaction-local.
     std::vector<uint64_t> manifests;
     size_t decoded=0,projectSummaries=0;
+    // Only a verified two-way index can reuse the two directions independently.
+    bool reuseProviders=false,reuseConsumers=false;
+    // Only replacements contribute old keys. The paired ordinal belongs to
+    // the pinned USE2 directory, before any file additions or deletions.
+    std::vector<std::pair<Id,Id>> priorProviders,priorConsumers;
+    size_t consumerLookups=0,consumerCandidates=0;
     uint64_t factCheck=0;
     size_t cached_files=0;
     // Pin exactly the files validated before the first callback. A rename of

@@ -1,23 +1,41 @@
 #include "proof_slice.hpp"
 #include <ostream>
+#include <unordered_map>
 
 namespace ct {
 namespace {
+
+struct Match {
+    Id id=unknown;
+    bool ambiguous=false;
+
+    // Multiple declarations require an explicit coordinate even when the
+    // corresponding name occurs just once in the request.
+    void add(Id candidate) {
+        if (id!=unknown) ambiguous=true;
+        id=candidate;
+    }
+
+    Id resolve() const {
+        if (ambiguous) throw std::invalid_argument("ambiguous proof target, use file:line:column");
+        if (id==unknown) throw std::invalid_argument("unknown proof target");
+        return id;
+    }
+};
+
+using RequestedNames=std::unordered_map<Text,Match>;
 
 // Preserve the public file:line:column key even when paths contain colons.
 // Exact names can be used without a separate symbol index on graph-only inputs.
 Id select_root(const Snapshot& graph,Text target) {
     if (target.empty()) return unknown;
     if (target.find(':')!=Text::npos) return graph.find(target);
-    Id found=unknown;
+    Match found;
     for (Id id=0;id<graph.size();++id) {
-        if (graph.text(graph.node(id).name)!=target) continue;
-        if (found!=unknown)
-            throw std::invalid_argument("ambiguous proof target, use file:line:column");
-        found=id;
+        if (graph.text(graph.node(id).name)==target) found.add(id);
+        if (found.ambiguous) break;
     }
-    if (found==unknown) throw std::invalid_argument("unknown proof target");
-    return found;
+    return found.resolve();
 }
 
 struct Incoming {
@@ -62,7 +80,8 @@ struct Index {
 
 // Count snapshot users in source order and validate forward endpoints before
 // using them as indices. Only a targeted search needs random row access later.
-Index scan(const Snapshot& graph,bool targeted,Selection& result,size_t budget,size_t limit) {
+Index scan(const Snapshot& graph,bool targeted,Selection& result,size_t budget,size_t limit,
+           RequestedNames* names=nullptr) {
     Index index;
     index.incoming.resize(graph.size());
     if (targeted) {
@@ -73,6 +92,10 @@ Index scan(const Snapshot& graph,bool targeted,Selection& result,size_t budget,s
     Id site=0,unresolved=0;
     for (Id source=0;source<graph.size();++source) {
         auto node=graph.node(source);
+        if (names) {
+            auto found=names->find(graph.text(node.name));
+            if (found!=names->end()) found->second.add(source);
+        }
         if (node.first!=site || node.count>graph.sites()-site)
             throw std::runtime_error("invalid proof site range");
         if (targeted) index.offsets.push_back(site);
@@ -103,16 +126,47 @@ Index scan(const Snapshot& graph,bool targeted,Selection& result,size_t budget,s
     return index;
 }
 
-enum Color : uint8_t { unseen,active,finished };
 struct Frame { Id source,next; };
+
+// Global counts use snapshot IDs directly. Local counts occupy only the
+// visited rows, addressed through their slot in the current traversal.
+struct Counts {
+    const std::vector<Incoming>& rows;
+    std::span<const Id> slots={};
+
+    const Incoming& operator[](Id id) const {
+        return rows[slots.empty()?id:slots[id]];
+    }
+};
+
+struct Traversal {
+    std::vector<Id> slots,visited;
+    std::vector<Incoming> incoming;
+    std::vector<Frame> stack;
+
+    explicit Traversal(Id size):slots(size,unknown) {}
+
+    // Partial traversals also leave active nodes. Reset them together with
+    // finished nodes, without touching the rest of the snapshot.
+    void reset() {
+        for (Id id:visited) slots[id]=unknown;
+        visited.clear();
+        stack.clear();
+        incoming.clear();
+    }
+};
 
 // An edge to an active ancestor closes a cycle. An edge to a finished node
 // can share a dependency across branches without making a cycle.
-std::vector<Color> traverse(const Index& index,Id root,Selection& result,size_t budget,size_t limit) {
-    std::vector<Color> color(index.incoming.size(),unseen);
-    std::vector<Frame> stack;
+void traverse(const Index& index,Id root,Selection& result,size_t budget,size_t limit,Traversal& work) {
+    work.reset();
+    auto& stack=work.stack;
+    // A slot below active marks a finished vertex. The exact slot is only
+    // assigned once all reachable rows have been collected.
+    const Id active=index.incoming.size();
     auto enter=[&](Id source) {
-        color[source]=active;
+        work.slots[source]=active;
+        work.visited.push_back(source);
         stack.push_back({source,index.offsets[source]});
         ++result.nodeCount;
         if (result.nodes.size()<limit) result.nodes.push_back(source);
@@ -121,7 +175,7 @@ std::vector<Color> traverse(const Index& index,Id root,Selection& result,size_t 
     while (!stack.empty()) {
         Id source=stack.back().source;
         if (stack.back().next==index.offsets[source+1]) {
-            color[source]=finished;
+            work.slots[source]=0;
             stack.pop_back();
             continue;
         }
@@ -132,27 +186,27 @@ std::vector<Color> traverse(const Index& index,Id root,Selection& result,size_t 
         ++result.probes;
         Id site=stack.back().next++;
         Id target=index.targets[site];
-        if (target==color.size()) continue;
+        if (target==index.incoming.size()) continue;
         result.observe(source,target,site,limit,true);
         if (target==unknown) continue;
-        if (color[target]==active) result.hasCycle=true;
-        if (color[target]==unseen) enter(target);
+        if (work.slots[target]==active) result.hasCycle=true;
+        if (work.slots[target]==unknown) enter(target);
     }
-    return color;
 }
 
-// Count only after a complete traversal. DFS interleaves callers, so replay
-// the selected rows in order to count each source once per target.
-std::vector<Incoming> count_local(const Index& index,const std::vector<Color>& color) {
-    std::vector<Incoming> result(color.size());
-    for (Id source=0;source<color.size();++source) {
-        if (color[source]!=finished) continue;
+// A complete closure contains every resolved uses target of its rows.
+// Replay uninterrupted rows to count distinct users. Snapshot order also
+// preserves the original example selection when the limit truncates it.
+void count_local(const Index& index,Traversal& work) {
+    std::sort(work.visited.begin(),work.visited.end());
+    work.incoming.resize(work.visited.size());
+    for (Id slot=0;slot<work.visited.size();++slot) work.slots[work.visited[slot]]=slot;
+    for (Id source:work.visited) {
         for (Id site=index.offsets[source];site<index.offsets[source+1];++site) {
             Id target=index.targets[site];
-            if (target<color.size()) result[target].add(source,site);
+            if (target<work.slots.size()) work.incoming[work.slots[target]].add(source,site);
         }
     }
-    return result;
 }
 
 struct SingleUse {
@@ -162,10 +216,12 @@ struct SingleUse {
 
 // Lean normalizes both lemma and theorem to lean-theorem. A sole self-use
 // has no external consumer. A selected root is never its own intermediate.
-SingleUse classify(const Snapshot& graph,const std::vector<Incoming>& counts,Id root,size_t limit) {
+SingleUse classify(const Snapshot& graph,Counts counts,Id root,size_t limit,
+                   std::span<const Id> visited={}) {
     SingleUse result;
-    for (Id id=0;id<counts.size();++id) {
-        const auto& count=counts[id];
+    for (Id slot=0;slot<counts.rows.size();++slot) {
+        Id id=root==unknown ? slot : visited[slot];
+        const auto& count=counts.rows[slot];
         if (id==root || count.users!=1 || count.last==id) continue;
         if (graph.text(graph.node(id).kind)!="lean-theorem") continue;
         ++result.oneUser;
@@ -198,7 +254,7 @@ void write_node(std::ostream& out,const Snapshot& graph,Id id,
 
 // Each retained example supplies the single source and its exact site.
 void write_singles(std::ostream& out,const Snapshot& graph,const SingleUse& singles,
-                   const std::vector<Incoming>& counts,const std::vector<Incoming>& global) {
+                   Counts counts,const std::vector<Incoming>& global) {
     out << R"({"oneSite":)" << singles.oneSite << R"(,"oneUser":)" << singles.oneUser
         << R"(,"oneUserMultipleSites":)" << singles.oneUser-singles.oneSite
         << R"(,"examplesTruncated":)" << (singles.examples.size()<singles.oneSite?"true":"false")
@@ -241,7 +297,7 @@ void write_sites(std::ostream& out,const Snapshot& graph,const std::vector<Id>& 
 // An incomplete traversal may still prove a cycle. It cannot establish
 // absence of cycles or exact local incoming counts.
 void write_selection(std::ostream& out,const Snapshot& graph,const Selection& result,
-                     const std::vector<Incoming>& global,const std::vector<Incoming>& counts,Id root) {
+                     const std::vector<Incoming>& global,Counts counts,Id root) {
     bool targeted=root!=unknown;
     bool truncated=result.unresolvedSites>result.unresolved.size();
     if (targeted && (result.nodeCount>result.nodes.size() || result.usesSites>result.links.size()))
@@ -265,22 +321,10 @@ void write_selection(std::ostream& out,const Snapshot& graph,const Selection& re
     out << R"(,"unresolved":)";
     write_sites(out,graph,result.unresolved);
 }
-}
 
-// A complete closure is minimal for the resolved uses relation in this
-// snapshot. Neither lexical extraction nor this traversal validates proofs.
-void proof_slice(const Snapshot& graph,Text target,size_t limit,size_t budget,std::ostream& out) {
-    Id root=select_root(graph,target);
-    Selection result;
-    auto index=scan(graph,root!=unknown,result,budget,limit);
-    std::vector<Incoming> local;
-    if (root!=unknown) {
-        auto color=traverse(index,root,result,budget,limit);
-        if (result.complete) local=count_local(index,color);
-    }
-    const auto& counts=root==unknown?index.incoming:local;
-    SingleUse singles;
-    if (result.complete) singles=classify(graph,counts,root,limit);
+// Both single and batched queries emit exactly the same JSON line.
+void write_report(std::ostream& out,const Snapshot& graph,const Index& index,Id root,size_t budget,
+                  const Selection& result,Counts counts,const SingleUse& singles) {
     out << R"({"relation":"uses","interpretation":"recorded-dependencies-only","scope":)"
         << (root==unknown?R"("snapshot")":R"("slice")") << R"(,"target":)";
     if (root==unknown) out << "null";
@@ -291,5 +335,60 @@ void proof_slice(const Snapshot& graph,Text target,size_t limit,size_t budget,st
     if (result.complete) write_singles(out,graph,singles,counts,index.incoming);
     else out << "null";
     out << "}\n";
+}
+
+// Keep per-root limits and counts separate from the shared snapshot index.
+void slice(const Snapshot& graph,const Index& index,Id root,Traversal& work,
+           size_t limit,size_t budget,std::ostream& out) {
+    Selection result;
+    traverse(index,root,result,budget,limit,work);
+    SingleUse singles;
+    if (result.complete) {
+        count_local(index,work);
+        singles=classify(graph,{work.incoming,work.slots},root,limit,work.visited);
+    }
+    write_report(out,graph,index,root,budget,result,{work.incoming,work.slots},singles);
+}
+}
+
+// A complete closure is minimal for the resolved uses relation in this
+// snapshot. Neither lexical extraction nor this traversal validates proofs.
+void proof_slice(const Snapshot& graph,Text target,size_t limit,size_t budget,std::ostream& out) {
+    Id root=select_root(graph,target);
+    Selection result;
+    auto index=scan(graph,root!=unknown,result,budget,limit);
+    if (root!=unknown) {
+        Traversal work(graph.size());
+        return slice(graph,index,root,work,limit,budget,out);
+    }
+    SingleUse singles;
+    if (result.complete) singles=classify(graph,{index.incoming},root,limit);
+    write_report(out,graph,index,root,budget,result,{index.incoming},singles);
+}
+
+// Resolve requested names during the one validation pass. Coordinate-only
+// batches skip name decoding and use the snapshot's existing location index.
+void proof_slices(const Snapshot& graph,std::span<const std::string> targets,
+                  size_t limit,size_t budget,std::ostream& out) {
+    RequestedNames names;
+    for (Text target:targets)
+        if (target.find(':')==Text::npos) names.try_emplace(target);
+    Selection unused;
+    auto index=scan(graph,true,unused,budget,limit,names.empty()?nullptr:&names);
+    Traversal work(graph.size());
+    size_t line=0;
+    for (Text target:targets) {
+        ++line;
+        Id root;
+        try {
+            if (target.empty()) throw std::invalid_argument("missing proof target");
+            root=target.find(':')==Text::npos ? names.at(target).resolve() : graph.find(target);
+        } catch (const std::invalid_argument& error) {
+            throw std::invalid_argument("proof batch line "+std::to_string(line)+": "+error.what());
+        }
+        slice(graph,index,root,work,limit,budget,out);
+        out.flush();
+        if (!out) throw std::runtime_error("cannot write proof batch");
+    }
 }
 }

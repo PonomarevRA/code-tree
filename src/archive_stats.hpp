@@ -2,6 +2,7 @@
 #include "archive.hpp"
 #include "graph/reverse_segments.hpp"
 #include "graph/format.hpp"
+#include "graph/insertion.hpp"
 
 namespace ct::archive {
 // A stats query needs table endpoints and a single string. Keep the same
@@ -81,12 +82,40 @@ class MetadataReader {
         return decoded.substr(local,n);
     }
 
+    // Check sparse directory bounds without reading overflow payloads or
+    // allocating buffers from untrusted lengths. Full verify checks the slots.
+    void check_tail(uint64_t pos,Id slots) const {
+        if (!(header.version & graph_format::redirected)) {
+            if (pos!=length) throw std::runtime_error("trailing snapshot bytes");
+            return;
+        }
+        codec::Range::Read read=[&](uint64_t offset,char* dst,size_t count) {
+            view.read(graph,offset,dst,count);
+        };
+        auto body=codec::Range(read,length).drop(pos);
+        codec::EdgeOverflow calls,reverse;
+        calls.take(body,codec::protected_pages(header.sites),codec::block_limit<Call>);
+        reverse.take(body,codec::protected_pages(slots),codec::block_limit<Id>);
+        if (!body.empty() || (!calls.size() && !reverse.size()))
+            throw std::runtime_error("invalid edge redirect tail");
+    }
+
+    // An insertion keeps its current metadata in the bounded tail after
+    // the original pool. Read only that range, even for packed snapshots.
+    std::string inserted_metadata() const {
+        codec::Range::Read read=[&](uint64_t at,char* dst,size_t n){ view.read(graph,at,dst,n); };
+        auto body=codec::Range(read,length).drop(sizeof(Header));
+        Insertion delta;
+        delta.open(body,header);
+        return std::string(delta.text(header.metadata));
+    }
+
     // The segmented layout adds a physical reverse-slot count before the reverse table.
     std::string packed() const {
         uint64_t pos=skip(sizeof(Header),header.nodes);
         pos=skip(pos,header.sites);
         Id slots=header.edges;
-        if (header.version==graph_format::segmented) {
+        if (graph_format::layout(header.version)==graph_format::segmented) {
             slots=field<Id>(pos);
             if (!reverse_segments::valid_size(header.nodes,header.edges,slots))
                 throw std::runtime_error("invalid reverse slot count");
@@ -96,7 +125,7 @@ class MetadataReader {
         pos=skip(pos,header.nodes);
         auto pages=(uint64_t(header.bytes)+codec::page-1)/codec::page;
         auto bytes=section(pos,pages);
-        if (bytes!=length-pos) throw std::runtime_error("trailing snapshot bytes");
+        check_tail(pos+bytes,slots);
         auto index=header.metadata/codec::page;
         auto first=field<uint64_t>(pos+index*8);
         auto end=field<uint64_t>(pos+(index+1)*8);
@@ -113,7 +142,7 @@ public:
     // Whole-archive verification remains an explicit operation.
     std::string read() const {
         graph_format::validate(header);
-        auto data=packed();
+        auto data=header.version==graph_format::inserted?inserted_metadata():packed();
         Id check=2166136261u;
         for (unsigned char c:data) check=(check^c)*16777619u;
         if (check!=header.meta_check) throw std::runtime_error("damaged metadata");

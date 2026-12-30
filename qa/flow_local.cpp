@@ -587,6 +587,149 @@ void projections_and_conditions() {
     CHECK(!pattern.incomplete && argument(pattern,0).state==State::guarded);
 }
 
+// Reachable reads must refer to the requested definition even if a field,
+// loop variable or sibling declaration has the same spelling.
+std::vector<Pos> reads(const Method& method,Id declaration) {
+    std::vector<Pos> sites;
+    for (auto& edge:method.links)
+        if (edge.from==declaration && edge.relation=="read") sites.push_back(method.values[edge.to].pos);
+    return sites;
+}
+
+// The collection is evaluated before introducing the iterator. The value
+// after a possibly empty loop includes the initial and the accumulated sum.
+void foreach_inputs() {
+    auto m=parse(R"(void F(Entry[] rows, decimal start, Row output) {
+    var sum = rows.Sum(row => row.Value);
+    decimal total = 0;
+    if (start != 0) {
+        foreach (var row in rows) {
+            total += row.Value * (start - row.Offset);
+        }
+    }
+    var divisor = start + total;
+    if (divisor != 0) output.Value = sum / divisor;
+    Log("divisor" + $"{output.Value} = {sum} / {divisor}"
+        + "divisor = start + total" + $"{divisor} = {start} + {total}");
+})");
+    CHECK(m.incomplete && reads(m,0)==std::vector<Pos>{{2,15},{5,29}});
+    Id divisor=none;
+    std::vector<Id> totals;
+    for (Id i=0;i<m.values.size();++i) {
+        auto& value=m.values[i];
+        if (value.kind!=Kind::assignment) continue;
+        if (value.name=="row") CHECK(source(m,source(m,i,"element"),"read")==0);
+        if (value.name=="divisor") divisor=i;
+        if (value.name=="total") totals.push_back(i);
+    }
+    CHECK(divisor!=none && totals.size()==2);
+    CHECK(reads(m,divisor)==std::vector<Pos>{{10,9},{10,44},{11,49},{12,42}});
+    auto expression=source(m,divisor,"assign");
+    CHECK(m.values[expression].state==State::unknown);
+    std::vector<Id> inputs;
+    for (auto& edge:m.links)
+        if (edge.to==expression && edge.relation=="operand") inputs.push_back(edge.from);
+    CHECK(inputs.size()==2 && source(m,inputs[0],"read")==1);
+    CHECK(m.values[inputs[1]].name=="total");
+    auto outer=source(m,inputs[1],"read");
+    Id loop=none;
+    for (auto& edge:m.links)
+        if (edge.to==outer && edge.relation=="merge" && edge.from!=totals.front()) loop=edge.from;
+    std::vector<Id> alternatives;
+    for (auto& edge:m.links)
+        if (edge.to==loop && edge.relation=="merge") alternatives.push_back(edge.from);
+    CHECK(alternatives==std::vector<Id>{totals.back(),totals.front()});
+}
+
+// Preserve one-based UTF-16 coordinates without treating text, escaped
+// braces, another object's member or a sibling's local as a lexical read.
+void interpolation_scopes() {
+    auto m=parse(R"(void F(int[] rows, Row other) {
+    foreach (int x in rows) Log($"🌙{x}");
+    { var x = 5;
+      Log("x", $"{{x}}", $"{other.x}", nameof(x)); // x
+      Log($@"🌙{ @x }", @$"{x}");
+    }
+    { var x = 6; Log($"{x}"); }
+})");
+    std::vector<Id> names;
+    for (Id i=0;i<m.values.size();++i)
+        if (m.values[i].kind==Kind::assignment && m.values[i].name=="x") names.push_back(i);
+    CHECK(names.size()==3);
+    CHECK(reads(m,names[0])==std::vector<Pos>{{2,38}});
+    CHECK(reads(m,names[1])==std::vector<Pos>{{5,18},{5,29}});
+    CHECK(reads(m,names[2])==std::vector<Pos>{{7,25}});
+    auto guard=parse("void F(string x,string[] a){ if(x==null)return; foreach(var y in a){ Sink(x); x=null; } Sink(x); }");
+    CHECK(guard.incomplete && guard.calls.size()==2);
+    for (auto& call:guard.calls) {
+        auto& read=guard.values.at(call.args.at(0).value);
+        CHECK(read.state==State::unknown && read.guard==Pos{});
+    }
+}
+
+// Unknown out values must not hide an unrelated call following them.
+void output_declarations() {
+    auto m=parse(R"(void F(string input) {
+    Get(out decimal number);
+    Get(out var text);
+    Relay(input, number, text);
+})");
+    CHECK(m.incomplete && m.calls.size()==3);
+    CHECK(source(m,m.calls[2].args[0].value,"read")==m.parameters[0]);
+    for (Id i=0;i<2;++i) {
+        auto& output=m.calls[i].args[0];
+        CHECK(output.byReference && argument(m,2,i+1).state==State::unknown);
+        CHECK(source(m,m.calls[2].args[i+1].value,"read")==output.value);
+    }
+}
+
+// A numeric test on either side of a short-circuit operator consumes the
+// local. It cannot turn the result of an arithmetic operation into a guard.
+void scalar_conditions() {
+    auto m=parse(R"(long F(long x, long sign) {
+    long mask = (x ^ sign) >> 63;
+    long result = (x ^ mask) - mask;
+    if ((sign >= 0) && (result < 0)) Fail();
+    return result;
+})");
+    auto returned=source(m,m.returns.at(0),"return");
+    auto result=source(m,returned,"read");
+    CHECK(m.values[result].name=="result" && m.values[returned].guard==Pos{});
+    CHECK(reads(m,result)==std::vector<Pos>{{4,25},{5,12}});
+}
+
+// Matching stubs from a second assembly must not suppress an unqualified
+// self-call. An external call or two real declarations are still ambiguous.
+void static_calls_with_reference() {
+    ct::File source{"lib/Impl/src/Number.cs",R"(namespace N;
+        public struct Number {
+            static long Relay(long n) { return Copy(n, 1); }
+            public static long Copy(long value, long sign) => value;
+        })"};
+    ct::File stub{"lib/Facades/ref/Facades.cs",R"(namespace N;
+        public struct Number {
+            public static long Copy(long value, long sign) => throw null;
+        })"};
+    ct::File consumer{"Client.cs","class Client { long Call(long x) => N.Number.Copy(x, 1); }"};
+    for (bool reverse:{false,true}) {
+        ct::Graph graph;
+        ct::csharp({reverse ? stub : source,reverse ? source : stub,consumer},graph,{});
+        CHECK(graph.cs_errors==0 && graph.edges.size()==1);
+        auto& edge=graph.edges.front();
+        CHECK(graph.nodes[edge.source].name=="Relay" && edge.site.name=="Copy");
+        CHECK(graph.nodes[edge.target].file==source.path && graph.nodes[edge.target].line==4);
+        CHECK(graph.nodes.back().name=="Call" && graph.nodes.back().unresolved.size()==1);
+    }
+    auto other=stub;
+    other.path="lib/Other/src/Number.cs";
+    for (auto pair:{std::vector<ct::File>{source,other},std::vector<ct::File>{source,stub,other}}) {
+        ct::Graph graph;
+        ct::csharp(pair,graph,{});
+        CHECK(graph.cs_errors==0 && graph.edges.empty());
+        CHECK(graph.nodes.at(1).unresolved.at(0).reason=="ambiguous");
+    }
+}
+
 // Many live names plus many tests exercise the sparse branch overlay.
 void scale() {
     std::string body="void F(object x) {";
@@ -618,6 +761,11 @@ int main() {
     guard_contracts();
     cast_receivers();
     projections_and_conditions();
+    foreach_inputs();
+    interpolation_scopes();
+    output_declarations();
+    scalar_conditions();
+    static_calls_with_reference();
     scale();
     std::cout<<"C# local value flow passed\n";
 }

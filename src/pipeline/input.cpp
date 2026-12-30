@@ -8,6 +8,8 @@
 #include "documentation.hpp"
 #include "storage/consumers.hpp"
 #include "resolution/dependencies.hpp"
+#include "resolution/csharp_delta.hpp"
+#include "resolution/typed_delta.hpp"
 #include <optional>
 #include <unordered_set>
 
@@ -116,6 +118,7 @@ Unit store_facts(const File& file,const Options& options,Spool& spool,uint64_t f
     if (unit.inferredV && !options.incremental) f.provides.push_back("infer:v:"+file.path);
     unit.fingerprint=fingerprint;
     unit.slice=spool.store(pack(f));
+    if (options.incremental && spool.relative) capture_calls(unit,spool,file.path,f.references);
     if (options.incremental) unit.summary=spool.store(summary(f));
     auto parser=options.documentation?registered(options.languages,file.path):nullptr;
     if (options.documentation && (!parser || !parser->noDocs) && provider(file.path)!="native-blender") {
@@ -146,6 +149,7 @@ Unit store_facts(const File& file,const Options& options,Spool& spool,uint64_t f
 // previously ambiguous or unresolved. Propagate through changed type contexts.
 void invalidate(Files& files,Keys seeds) {
     if (seeds.empty()) return;
+    consumers::expand_hierarchy(seeds);
     // A new export with no former consumers is common. Check for a seed
     // before allocating a global reverse map for transitive propagation.
     bool matched=false;
@@ -173,8 +177,14 @@ void invalidate(Files& files,Keys seeds) {
         if (found==consumers.end()) continue;
         for (auto unit:found->second) {
             unit->dirty=true;
-            for (auto& key:unit->provides)
-                if (seeds.insert(key).second) pending.push_back(key);
+            for (const auto& key:unit->provides) {
+                if (!seeds.insert(key).second) continue;
+                pending.push_back(key);
+                auto alias=consumers::hierarchy_alias(key);
+                if (alias.empty()) continue;
+                auto [entry,added]=seeds.insert(std::move(alias));
+                if (added) pending.push_back(*entry);
+            }
         }
     }
 }
@@ -265,6 +275,7 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
             if (old==files.end() || !item.file.text.empty()) throw std::invalid_argument("unknown deletion");
             if (old->second.lazy) hydrate(path,old->second,spool,options.semantic);
             spool.stable=spool.sameFacts=false;
+            spool.reuseProviders=spool.reuseConsumers=false;
             seeds.insert(old->second.provides.begin(),old->second.provides.end());
             if (project) {
                 spool.context.remove(path);
@@ -312,12 +323,15 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
         auto facts=analyze(item.file,options,config);
         auto fresh=store_facts(original?*original:item.file,options,spool,digest,facts);
         fresh.config=key;
-        if (old==files.end()) spool.stable=spool.sameFacts=false;
-        else if (old->second.lazy) {
+        if (old==files.end()) {
+            spool.stable=spool.sameFacts=false;
+            spool.reuseProviders=spool.reuseConsumers=false;
+        } else if (old->second.lazy) {
             auto packed=hydrate(path,old->second,spool,options.semantic);
             fresh.priorFacts=old->second.slice;
+            check_postings(spool,path,old->second,fresh,packed);
             if (spool.sameFacts && (packed!=spool.load(fresh.slice) || fresh.objc!=old->second.objc ||
-                                    fresh.inferredV!=old->second.inferredV))
+                                    fresh.inferredV!=old->second.inferredV || fresh.needs!=old->second.needs))
                 spool.sameFacts=false;
         }
         if (project) {
@@ -333,8 +347,10 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
             if (fresh.exports!=old->second.exports || fresh.count!=old->second.count ||
                 fresh.errors!=old->second.errors || fresh.provides!=old->second.provides) {
                 spool.stable=spool.sameFacts=false;
-                seeds.insert(old->second.provides.begin(),old->second.provides.end());
-                seeds.insert(fresh.provides.begin(),fresh.provides.end());
+                if (!resolution::method_delta(path,fresh,facts,spool,options,seeds)) {
+                    seeds.insert(old->second.provides.begin(),old->second.provides.end());
+                    seeds.insert(fresh.provides.begin(),fresh.provides.end());
+                }
             }
         } else if (!options.previous.empty()) seeds.insert(fresh.provides.begin(),fresh.provides.end());
         files.insert_or_assign(std::move(item.file.path),std::move(fresh));
@@ -346,7 +362,11 @@ void consume(NextChange next,const Options& options,Files& files,Spool& spool,Ac
     // Ordinal shifts, changed exports and project changes require all reverse
     // dependencies. Otherwise keep the untouched fact blocks compressed.
     if (projects_changed) spool.stable=spool.sameFacts=false;
-    bool narrowed=spool.symbols && !spool.stable && consumers::narrow(files,spool,options.semantic,seeds);
+    // With a single proven method edit the previous sites cover all callers.
+    // Keep generic invalidation for module edits and uncertain declarations.
+    if (spool.symbols && !spool.stable && touched.size()==1 && !changed.empty() &&
+        resolution::rebind_member(files,spool,options,*touched.begin())) return;
+    bool narrowed=spool.symbols && !spool.stable && consumers::narrow(files,spool,options.semantic,seeds,touched);
     if (spool.symbols && !spool.stable && !narrowed) {
         for (auto& [path,unit]:files)
             if (unit.lazy) hydrate(path,unit,spool,options.semantic);

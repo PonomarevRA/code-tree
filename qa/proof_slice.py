@@ -1,4 +1,5 @@
 """Check lexical single-use counts and the exact recorded uses closure."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +43,18 @@ class ProofSlice(unittest.TestCase):
     def report(self, *args):
         """Read one report using the supplied selector and options."""
         return invoke(CLI, "proof-slice", self.snapshot, *args)
+
+    def assert_batch(self, snapshot, targets, *options):
+        """Compare every byte with independent calls, including order and final LF."""
+        path = self.folder / "proof targets"
+        path.write_bytes("\r\n".join(targets).encode())
+        command = [CLI, "proof-slice", snapshot]
+        data = subprocess.check_output([*command, "--batch", path, *options], timeout=10)
+        expected = []
+        for key in targets:
+            expected.append(subprocess.check_output([*command, "--", key, *options], timeout=10))
+        self.assertEqual(data, b"".join(expected))
+        return [json.loads(line) for line in data.splitlines()]
 
     def assert_closure(self, report):
         """Compare a complete report with breadth-first reachability on export."""
@@ -133,6 +146,60 @@ class ProofSlice(unittest.TestCase):
         isolated = self.report("B.lean:1:9")
         self.assertEqual((isolated["nodeCount"], isolated["usesSites"]), (1, 0))
         self.assert_closure(isolated)
+        self.assert_batch(self.snapshot, ["result", "miss", "B.lean:1:9", "result"])
+
+    def test_batch_external_users(self):
+        """Snapshot counts stay fixed while the same lemma has different local users."""
+        self.build({"-Test.lean": SOURCE})
+        archive = self.folder / "snapshot.cta"
+        invoke(CLI, "pack", self.snapshot, archive)
+        keys = ["result", "-Test.lean:4:7", "fork", "result"]
+        for path in (self.snapshot, archive):
+            reports = self.assert_batch(path, keys)
+            self.assertEqual(reports[0], reports[-1])
+            for report, local_users in zip(reports, [2, 1, 0, 2], strict=True):
+                fork = next(n for n in report["nodes"] if n["name"] == "fork")
+                self.assertEqual((fork["users"], fork["snapshotUsers"]), (local_users, 2))
+
+    def test_batch_budget_and_order(self):
+        """A short traversal may leave active DFS frames, even beyond the detail limit."""
+        self.build({"Test.lean": SOURCE})
+        keys = ["result", "fork", "result", "just", "seed"]
+        reports = self.assert_batch(self.snapshot, keys, "--limit", "1", "--budget", "2")
+        self.assertEqual([r["complete"] for r in reports], [False, True, False, True, True])
+        self.assertEqual([r["probes"] for r in reports], [2, 1, 2, 2, 0])
+        self.assertIsNone(reports[0]["singleUse"])
+        self.assertEqual(reports[3]["singleUse"]["oneSite"], 1)
+        full = self.assert_batch(self.snapshot, ["result", "after"], "--limit", "1")
+        self.assertEqual(full[0]["singleUse"]["examples"][0]["lemma"]["name"], "just")
+
+    def test_batch_rejects_bad_input(self):
+        """A malformed list fails up front. A bad selector stops after the valid prefix."""
+        self.build({"Test.lean": SOURCE, "A.lean": "def dup := 1", "B.lean": "def dup := 2"})
+        path = self.folder / "keys"
+        command = [CLI, "proof-slice", self.snapshot, "--batch", path]
+        for data in (b"", b"\n", b"result\n\r\n", b"fork\0\n"):
+            path.write_bytes(data)
+            child = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(child.returncode, 1)
+            self.assertFalse(child.stdout)
+        prefix = subprocess.check_output([CLI, "proof-slice", self.snapshot, "fork"], timeout=10)
+        for key, error in (("dup", b"ambiguous"), ("unknown", b"unknown proof target"),
+                           ("fork ", b"unknown proof target"), ("bad:1", b"file:line:column"),
+                           ("Test.lean:1:99", b"unknown node")):
+            with self.subTest(key=key):
+                path.write_bytes(f"fork\n{key}\nseed\n".encode())
+                child = subprocess.run(command, capture_output=True, timeout=10)
+                self.assertEqual(child.returncode, 1)
+                self.assertEqual(child.stdout, prefix)
+                self.assertIn(b"line 2", child.stderr)
+                self.assertIn(error, child.stderr)
+        path.write_bytes(b"fork\n")
+        for args in (["--batch"], ["--batch", ""], ["--batch", self.folder / "missing"],
+                     ["fork", "--batch", path], ["--batch", path, "--batch", path],
+                     ["--batch", path, "--budget", "0"], ["--batch", path, "--limit", "0"]):
+            with self.subTest(args=args):
+                invoke(CLI, "proof-slice", self.snapshot, *args, fail=True)
 
     def test_cycles(self):
         """Preserve self and parallel uses. A contains link cannot add a vertex."""
@@ -144,6 +211,9 @@ class ProofSlice(unittest.TestCase):
         self.assertEqual(report["singleUse"]["oneSite"], 0)
         self.assertTrue(self.report("graph:1:1", "--budget", "1")["hasCycle"])
         self.assert_closure(self.report("graph:3:1"))
+        keys = ["graph:1:1", "graph:3:1", "graph:1:1"]
+        self.assert_batch(self.snapshot, keys)
+        self.assert_batch(self.snapshot, keys, "--budget", "1")
 
     def test_limits(self):
         """Truncating examples preserves counts. A partial scan cannot prove uniqueness."""

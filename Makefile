@@ -19,7 +19,7 @@ OBJECTS = $(addprefix $(OUT)/,build.o input_summary.o languages/registry.o langu
     apple.o context.o modules.o projects.o preprocess.o objects.o \
     blocks.o fact_store.o ingest.o native_tokens.o pipeline/input.o pipeline/resolve.o pipeline/metadata.o \
     pipeline/publish.o modern.o scripts.o markup.o business.o extra.o \
-    java.o erlang.o shell.o codec.o query.o graph/redundancy.o graph/motifs.o graph/motifs_chains.o graph/proof_slice.o impact.o impact_changes.o snapshot.o \
+    java.o erlang.o shell.o codec.o query.o graph/redundancy.o graph/motifs.o graph/motifs_chains.o graph/proof_slice.o impact.o impact_changes.o snapshot.o graph/insertion.o graph/insert_writer.o \
     trace/csharp.o trace/source.o trace/query.o trace/report.o \
     csharp.o python.o)
 
@@ -84,6 +84,12 @@ $(OUT)/projects-test: qa/projects.cpp $(OUT)/projects.o
 $(OUT)/symbols-test: qa/symbols.cpp $(OUT)/libcodetree.a
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -Isrc $(LDFLAGS) $^ -o $@
 
+$(OUT)/postings-test: qa/postings.cpp src/resolution/postings.hpp $(OUT)/libcodetree.a
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -Isrc $(LDFLAGS) $< $(OUT)/libcodetree.a -o $@
+
+$(OUT)/posting-ranges-test: qa/posting_ranges.cpp src/resolution/postings.hpp $(OUT)/libcodetree.a
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -Isrc $(LDFLAGS) $< $(OUT)/libcodetree.a -o $@
+
 $(OUT)/edge-test: qa/edge_patch.cpp $(OUT)/libcodetree.a
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -Isrc $(LDFLAGS) $^ -o $@
 
@@ -111,13 +117,15 @@ test-io: all $(OUT)/scratch-test $(OUT)/publish-directory-test
 	python3 -B qa/snapshot_io.py $(OUT)/code-tree
 	python3 -B qa/archive_io.py $(OUT)/code-tree
 
-test: all test-io test-languages test-redundancy test-motifs test-proof-slice $(OUT)/graph-ranges-test $(OUT)/archive-lock-test $(OUT)/cache-pages-test $(OUT)/archive-pages-test $(OUT)/token-ranges-test $(OUT)/symbols-test $(OUT)/edge-test $(OUT)/codec-test $(OUT)/stream-test $(OUT)/projects-test $(OUT)/flow-local-test
+test: all test-io test-languages test-redundancy test-motifs test-proof-slice $(OUT)/graph-ranges-test $(OUT)/archive-lock-test $(OUT)/cache-pages-test $(OUT)/archive-pages-test $(OUT)/token-ranges-test $(OUT)/symbols-test $(OUT)/postings-test $(OUT)/posting-ranges-test $(OUT)/edge-test $(OUT)/codec-test $(OUT)/stream-test $(OUT)/projects-test $(OUT)/flow-local-test
 	$(OUT)/flow-local-test
 	python3 -B qa/trace.py $(OUT)/code-tree
 	python3 -B qa/trace_linq.py $(OUT)/code-tree
 	python3 -B qa/token_ranges.py $(OUT)/token-ranges-test
 	$(OUT)/cache-pages-test
 	$(OUT)/symbols-test
+	$(OUT)/postings-test
+	$(OUT)/posting-ranges-test
 	$(OUT)/edge-test
 	$(OUT)/projects-test
 	python3 -B qa/brace_rounds.py $(OUT)/code-tree
@@ -160,6 +168,12 @@ test: all test-io test-languages test-redundancy test-motifs test-proof-slice $(
 	python3 -B qa/runtime_index.py $(OUT)/code-tree
 	python3 -B qa/atlas_semantic_gaps.py $(OUT)/code-tree
 	python3 -B qa/csharp_dispatch.py $(OUT)/code-tree
+	python3 -B qa/csharp_rebinding.py $(OUT)/code-tree
+	python3 -B qa/member_summaries.py $(OUT)/code-tree
+	python3 -B qa/insertion.py $(OUT)/code-tree
+	python3 -B qa/typed_rebinding.py $(OUT)/code-tree
+	python3 -B qa/edge_blocks.py $(OUT)/code-tree
+	python3 -B qa/edge_addresses.py $(OUT)/code-tree
 	python3 -B qa/template_ir.py $(OUT)/code-tree
 	python3 -B qa/llvm_ir.py $(OUT)/code-tree
 	python3 -B qa/mlir.py $(OUT)/code-tree
@@ -179,6 +193,7 @@ test: all test-io test-languages test-redundancy test-motifs test-proof-slice $(
 	python3 -B qa/checkpoints.py $(OUT)/code-tree
 	python3 -B qa/indirection.py $(OUT)/code-tree
 	python3 -B qa/relative.py $(OUT)/code-tree
+	python3 -B qa/consumer_index.py $(OUT)/code-tree
 	python3 -B qa/segmented.py $(OUT)/code-tree
 	python3 -B qa/dependencies_check.py $(OUT)/code-tree
 	python3 -B qa/selection.py $(OUT)/code-tree

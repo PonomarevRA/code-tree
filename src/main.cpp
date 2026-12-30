@@ -21,6 +21,7 @@
 #include <cmath>
 #include <clocale>
 #include <charconv>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -48,6 +49,7 @@ code-tree input-summary SNAPSHOT
 code-tree redundancy SNAPSHOT [--limit N] [--budget N]
 code-tree motifs SNAPSHOT [--depth 2..8] [--limit N] [--budget N]
 code-tree proof-slice SNAPSHOT [[--] KEY] [--limit N] [--budget N]
+code-tree proof-slice SNAPSHOT --batch FILE [--limit N] [--budget N]
 code-tree node|stable SNAPSHOT ID
 code-tree symbol|callers|callees|tree SNAPSHOT KEY [--limit N]
 code-tree search SNAPSHOT KEY [--limit N] [--max-bytes N] [--max-sites N] [--cursor TOKEN]
@@ -119,18 +121,39 @@ PathRequest path_request(const std::vector<Text>& args,QueryPage& page) {
     return request;
 }
 
+// Keep selector bytes intact apart from LF or CRLF delimiters. Reading the
+// list first lets the graph scan resolve only names requested by this batch.
+std::vector<std::string> proof_targets(Text path) {
+    std::ifstream input(fs::path(path),std::ios::binary);
+    if (!input) throw std::invalid_argument("cannot open proof batch file");
+    std::vector<std::string> targets;
+    std::string line;
+    while (std::getline(input,line)) {
+        if (!input.eof() && !line.empty() && line.back()=='\r') line.pop_back();
+        if (line.empty() || line.find('\0')!=std::string::npos)
+            throw std::invalid_argument("invalid proof target at line "+std::to_string(targets.size()+1));
+        targets.push_back(std::move(line));
+    }
+    if (input.bad() || !input.eof()) throw std::runtime_error("cannot read proof batch file");
+    if (targets.empty()) throw std::invalid_argument("empty proof batch file");
+    return targets;
+}
+
 // Share the strict option syntax across the graph reports. A proof slice can
 // emit all its nodes and edges, so its detail limit can exceed the example cap.
 // Only motifs accepts a depth for its paired neighborhood and path searches.
 void graph_report(const std::vector<Text>& args) {
     RedundancyRequest request;
     const auto command=args[0];
-    Text target;
+    Text target,batch;
     size_t i=2;
     if (command=="proof-slice" && i<args.size()) {
-        // A coordinate may start with a dash. Only the two named options
-        // omit the target, and "--" quotes even a name equal to an option.
-        if (args[i]!="--limit" && args[i]!="--budget") {
+        // "--" quotes even a name equal to an option.
+        if (args[i]=="--batch") {
+            if (++i==args.size() || args[i].empty())
+                throw std::invalid_argument("missing proof batch file");
+            batch=args[i++];
+        } else if (args[i]!="--limit" && args[i]!="--budget") {
             if (args[i]=="--") ++i;
             if (i==args.size() || args[i].empty())
                 throw std::invalid_argument("missing proof target");
@@ -153,6 +176,8 @@ void graph_report(const std::vector<Text>& args) {
         } else throw std::invalid_argument("invalid graph option");
     }
     Snapshot graph(args[1]);
+    if (!batch.empty())
+        return proof_slices(graph,proof_targets(batch),request.limit,request.budget,std::cout);
     if (command=="proof-slice")
         return proof_slice(graph,target,request.limit,request.budget,std::cout);
     if (command=="motifs")
@@ -366,6 +391,8 @@ void execute(const std::vector<Text>& a) {
                       << R"(,"reused":)" << stats.reused << R"(,"deleted":)" << stats.deleted
                       << R"(,"decodedFiles":)" << stats.decodedFiles << R"(,"summaryFiles":)" << stats.summaryFiles
                       << R"(,"bindingLookups":)" << stats.bindingLookups
+                      << R"(,"consumerLookups":)" << stats.consumerLookups
+                      << R"(,"consumerCandidates":)" << stats.consumerCandidates
                       << R"(,"selective":)" << (stats.selective?"true":"false")
                       << R"(,"patched":)" << (stats.patched?"true":"false")
                       << R"(,"callBlocks":)" << stats.callBlocks

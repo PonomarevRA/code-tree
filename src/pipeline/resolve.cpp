@@ -1,6 +1,11 @@
 #include "generated.hpp"
 #include "pipeline/stages.hpp"
 #include "ordinals.hpp"
+#include "graph/insertion.hpp"
+#include "resolution/member_scope.hpp"
+#include "resolution/csharp_slice.hpp"
+#include "resolution/csharp_providers.hpp"
+#include "resolution/csharp_catalog.hpp"
 #include <optional>
 #include "embedded.hpp"
 #include "objects.hpp"
@@ -38,15 +43,16 @@ void reuse(const Unit& unit,const Snapshot& old,const std::optional<Ordinals>& r
 
 }
 
-// The declaration pass stores no borrowed file data. A second pass binds only
-// dirty callers, streaming each group into the block writer immediately.
+// The declaration pass stores no borrowed file data. A single structural
+// edit can prebind a complete caller group after ordinal translation. Other
+// dirty callers use the streaming pass when sparse discovery is unsafe.
 void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,const fs::path& folder,Bound& selected) {
     Scope scope(spool.context);
     auto objects=options.semantic?object_resolver():nullptr;
     auto modules=options.semantic?module_resolver(spool.context):nullptr;
     auto meta=metadata(files,options,spool);
     auto previous=std::move(spool.graph);
-    // The final group releases the old mapping before publication completes.
+    // Keep the verified mapping pinned while both edge directories are replayed.
     bool segmented=options.segmented || (previous && previous->segmented());
     std::optional<Ordinals> remap;
     if (previous && selected.empty() && std::any_of(files.begin(),files.end(),
@@ -64,10 +70,18 @@ void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,co
     Id total=0;
     bool grammarInputs=false;
     std::unordered_set<Resolver*> active;
-    for (auto& [path,unit]:files) {
+    // A replacement can keep the old file directory despite shifted node IDs.
+    // Retain only its lexical keys until the caller set is final.
+    bool single=remap && !spool.stable && spool.relative && spool.bindings && spool.symbols &&
+                files.size()==spool.cached_files && stats.parsed==1 && !stats.deleted &&
+                !options.languages && !options.syntax && !options.structure;
+    Files::value_type* replacement=nullptr;
+    for (auto& entry:files) {
+        auto& [path,unit]=entry;
         if (options.semantic && generated::grammar(path)) grammarInputs=true;
         unit.base=total;
-        if (options.index) release_keys(unit,spool);
+        if (single && resolution::typed_delta::comparable(unit)) replacement=&entry;
+        else if (options.index) release_keys(unit,spool);
         if (uint64_t(total)+unit.count>=unknown) throw std::length_error("too many declarations");
         if (remap && unit.old!=unknown) {
             if (unit.stored_length || spool.stable) remap->append(unit.old,total,unit.count);
@@ -76,8 +90,10 @@ void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,co
         total+=unit.count;
     }
     // The identity pass may also invalidate files earlier in path order.
+    size_t dirtyCount=0;
     for (auto& [path,unit]:files) {
         if (!unit.dirty) continue;
+        ++dirtyCount;
         // A structural edit can invalidate additional consumers through
         // graph edges or module membership after the dependency lookup.
         if (unit.lazy) {
@@ -87,9 +103,47 @@ void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,co
         active.insert(&scope.engine(path));
     }
     stats.decodedFiles=spool.decoded;
-    // C# uses only C# declarations. With no dirty projects, module
-    // imports or syntax additions, other languages need no resolver state.
-    bool csOnly=previous && !grammarInputs && !options.syntax && active.size()==1 && active.contains(scope.cs.get());
+    // A grammar elsewhere in a mixed repository cannot affect ordinary C#
+    // files. Generated callers still need the cross-language module index.
+    bool csOnly=previous && !options.syntax && !options.languages &&
+                active.size()==1 && active.contains(scope.cs.get());
+    if (csOnly && grammarInputs) {
+        for (const auto& [path,unit]:files) {
+            if (unit.dirty && !unpack(path,spool.load(unit.slice)).modules.empty()) {
+                csOnly=false;
+                break;
+            }
+        }
+    }
+    if (replacement && dirtyCount==1) {
+        auto translate=[&](Id id){ return remap->translate(id); };
+        if (csOnly)
+            selected=resolution::bind_csharp_member(files,*replacement,spool,*previous,stats,translate);
+        else if (objects && modules && resolution::typed_provider(replacement->first))
+            selected=resolution::bind_member(files,spool,*previous,stats,*scope.extra,*objects,*modules,translate);
+    }
+    if (replacement && options.index) release_keys(replacement->second,spool);
+    std::vector<bool> methods;
+    if (csOnly && selected.empty())
+        methods=resolution::requested_methods(files,spool,*previous,stats);
+    if (!methods.empty() && !options.structure) {
+        resolution::CSharpCatalog catalog(spool,*previous,stats,methods);
+        selected=catalog.bind(files);
+    }
+    // Only the changed file may have new bindings. An insertion keeps
+    // the prior numeric tables intact until a further structural rewrite.
+    if (replacement && dirtyCount==1 && selected.size()==1 &&
+        (total==previous->size()+1 || previous->size()==total+1)) {
+        auto& [path,group]=*selected.begin();
+        auto& unit=files.at(path);
+        if (unit.base==unit.old && unit.count==group.nodes.size() &&
+            Insertion::publish(*previous,unit.base,group,folder,options.previous,meta,stats.graph)) {
+            stats.bound=1;
+            stats.selective=true;
+            stats.reused=files.size()-1;
+            return;
+        }
+    }
     auto declarations=[&](const Declare& emit) {
         for (auto& [path,unit]:files) {
             if (!selected.empty() || (csOnly && !path.ends_with(".cs"))) {
@@ -106,7 +160,7 @@ void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,co
                 continue;
             }
             if (unit.lazy) ++stats.summaryFiles;
-            auto facts=unit.lazy?declarations_only(path,unit,*previous):unpack(path,spool.load(unit.slice));
+            auto facts=unit.lazy?declarations_only(path,unit,*previous,methods):unpack(path,spool.load(unit.slice));
             for (auto& node:facts.nodes) emit(node);
             auto& resolver=scope.engine(path);
             if (active.contains(&resolver)) resolver.add(path,unit.base,facts);
@@ -124,7 +178,6 @@ void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,co
             scope.cs.reset();
             scope.py.reset();
             scope.extra.reset();
-            previous.reset();
             remap.reset();
             return false;
         }
@@ -147,7 +200,8 @@ void resolve(Files& files,Spool& spool,const Options& options,Activity& stats,co
         }
         return true;
     };
-    stats.graph=publish_stream(folder,total,declarations,next,meta,options.previous,options.index,segmented);
+    stats.graph=publish_stream(folder,total,declarations,next,meta,options.previous,options.index,
+                               segmented,previous.get(),&stats);
 }
 
 }

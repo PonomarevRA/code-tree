@@ -90,29 +90,13 @@ struct Helpers {
     }
 };
 
-// Recognize only simple {name} holes in ordinary interpolated strings, with
-// doubled braces for literal text. More complex holes may run assignments.
-bool simple_holes(View literal) {
-    if (literal.starts_with("\"\"\"")) return false;
-    size_t i=0;
-    while ((i=literal.find('{',i))!=View::npos) {
-        ++i;
-        if (i<literal.size() && literal[i]=='{') { ++i; continue; }
-        auto start=i;
-        while (i<literal.size() && (literal[i]=='_' ||
-               std::isalnum(static_cast<unsigned char>(literal[i])))) ++i;
-        if (i==start || i==literal.size() || literal[i]!='}') return false;
-    }
-    return true;
-}
-
 // Only identifiers and fixed labels cross the source lifetime boundary.
 // Token coordinates and the spelling of escaped names follow the C# graph.
 class Flow {
     const cs::Unit& u;
     const cs::Method& declaration;
     const Helpers& helpers;
-    const std::vector<Index>& plainStrings;
+    const cs::Interpolations& holes;
     const std::vector<Pos>& resolvedHelpers;
     Method method;
     // The method flag covers every path. A backwards query needs only
@@ -158,14 +142,19 @@ class Flow {
     }
 
     // Fixed labels for anonymous expressions never include literal contents.
-    Id emit(Index i,Kind kind,State state=State::inherit,View label={},Pos guard={}) {
-        auto token=u.at(i);
+    Id emit(const cs::Token& site,Kind kind,State state,View label={},Pos guard={}) {
+        auto token=site.text;
         if (token.empty()) throw Unsupported{};
         if (label.empty()) label=token;
         Id id=method.values.size();
-        method.values.push_back({pos(i),std::string(label),kind,state,width(token),guard});
+        method.values.push_back({{site.line,site.column},std::string(label),kind,state,width(token),guard});
         method.values.back().incomplete=partial_path || state==State::unknown;
         return id;
+    }
+
+    Id emit(Index i,Kind kind,State state=State::inherit,View label={},Pos guard={}) {
+        if (i>=u.tokens.size()) throw Unsupported{};
+        return emit(u.tokens[i],kind,state,label,guard);
     }
 
     #include "members.inc"
@@ -238,19 +227,58 @@ class Flow {
 
     // Reads of a check consume the incoming version. Only subsequent reads
     // on the corresponding path can carry this check as guard evidence.
-    Id read(const Scope& scope,Index i,Kind kind=Kind::read) {
-        auto binding=scope.find(u.at(i));
+    Id read(const Scope& scope,const cs::Token& site,Kind kind=Kind::read) {
+        auto binding=scope.find(site.text);
         if (binding.value==none) {
             method.incomplete=true;
-            return emit(i,kind,State::unknown);
+            return emit(site,kind,State::unknown);
         }
-        auto id=emit(i,kind,binding.state,{},binding.guard);
+        auto id=emit(site,kind,binding.state,{},binding.guard);
         method.values[id].priorArgument=binding.priorArgument;
         if (kind==Kind::read) owners[id]=binding.owner==none ? binding.value : binding.owner;
         auto input=binding.evidence==none ? binding.value : binding.evidence;
         method.values[id].incomplete |= method.values[input].incomplete;
         method.links.push_back({input,id,kind==Kind::check ? "check" : "read"});
         return id;
+    }
+
+    Id read(const Scope& scope,Index i,Kind kind=Kind::read) {
+        return read(scope,u.tokens.at(i),kind);
+    }
+
+    // Accept a single identifier or dotted path, retaining only the local
+    // receiver. An assignment or call in a hole may replace any binding.
+    Id interpolation(Scope& scope,Index i) {
+        method.incomplete=true;
+        auto result=emit(i,Kind::unknown,State::unknown,"interpolation");
+        auto found=holes.find(i);
+        if (found==holes.end()) return result;
+        for (const auto& hole:found->second) {
+            auto root=field_root(hole);
+            if (root.text.empty()) {
+                forget(scope);
+                break;
+            }
+            if (scope.find(root.text).declaration==none) continue;
+            auto input=read(scope,root);
+            method.links.push_back({input,result,"interpolate"});
+        }
+        return result;
+    }
+
+    // Use the graph lexer's UTF-16 positions and escaped identifier rules.
+    // Only lex simple paths here. Complex holes may contain directives,
+    // comments or nested literals which must remain opaque to this pass.
+    static cs::Token field_root(const cs::Token& hole) {
+        for (unsigned char c:hole.text)
+            if (!cs::part(c) && c!='@' && c!='.' && c!=' ' && c!='\t') return {};
+        auto path=cs::Lexer(hole.text,{},hole.line,hole.column).run();
+        if (path.size()%2==0) return {};
+        for (size_t i=0;i<path.size();++i) {
+            if (i%2==0 && !cs::word(path[i].text)) return {};
+            if (i%2==1 && path[i].text!=".") return {};
+        }
+        return path.front();
     }
 
     // Break a version on an unmodelled write, including ref/out calls.
@@ -311,6 +339,16 @@ class Flow {
         return fields==u.fields.end() || !fields->second.contains(receiver);
     }
 
+    // A typed out argument declares a local in the enclosing scope. Its
+    // output is unknown, but unrelated definitions survive the call.
+    Id output_local(Scope& scope,Index name) {
+        method.incomplete=true;
+        if (u.at(name)=="_") return emit(name,Kind::unknown,State::unknown,"discard");
+        auto id=emit(name,Kind::assignment,State::unknown);
+        scope.changes[u.at(name)]={id,id,State::unknown};
+        return id;
+    }
+
     // Nested calls are evaluated before the enclosing call. Never connect
     // argument and result directly, as the callee might ignore that input.
     Id call(Scope& scope,Index begin,Index name,Index open,Index end,unsigned depth,bool standalone=false) {
@@ -345,7 +383,9 @@ class Flow {
             if (arg.byReference) {
                 bool mutable_arg=u.at(i)!="in";
                 ++i;
-                if (mutable_arg) {
+                if (output && i+1<limit && cs::word(u.at(limit-1)) && local(i,limit-1)) {
+                    arg.value=output_local(scope,limit-1);
+                } else if (mutable_arg) {
                     auto target=i;
                     auto stop=limit;
                     while (u.at(target)=="(" && u.next(target)==stop) { ++target; --stop; }
@@ -361,7 +401,7 @@ class Flow {
                 check_operand(scope,check);
                 arg.value=check.evidence;
             } else if (output) {
-                arg.value=emit(i,Kind::unknown,State::unknown,"unknown");
+                if (arg.value==none) arg.value=emit(i,Kind::unknown,State::unknown,"unknown");
             } else arg.value=expression(scope,i,limit,depth+1);
             if (standalone && !arg.byReference && method.values[arg.value].kind==Kind::read) {
                 auto token=operand(i,limit);
@@ -404,11 +444,7 @@ class Flow {
         if (i>=end) throw Unsupported{};
         auto token=u.at(i);
         if (i+1==end) {
-            if (interpolated(i)) {
-                if (std::binary_search(plainStrings.begin(),plainStrings.end(),i)) method.incomplete=true;
-                else forget(scope);
-                return emit(i,Kind::unknown,State::unknown,"unknown");
-            }
+            if (interpolated(i)) return interpolation(scope,i);
             if (token=="null") return emit(i,Kind::literal,State::null_value);
             if (token=="true" || token=="false" || token=="\"" || token=="'" || token.starts_with('0'))
                 return emit(i,Kind::literal,State::nonnull,"literal");
@@ -492,7 +528,40 @@ class Flow {
             method.calls.back().created=created;
             return created;
         }
+        if (auto result=calculation(scope,i,end,depth);result!=none) return result;
         return unknown(scope,i,end);
+    }
+
+    // Keep operand dependencies in source order without claiming a value
+    // or null proof for potentially overloaded operators. Validate the whole
+    // chain before recording any reads, so lambdas and writes stay opaque.
+    Id calculation(Scope& scope,Index begin,Index end,unsigned depth) {
+        static const cs::Names operators{"+","-","*","/","%","^","<",">"};
+        std::vector<std::pair<Index,Index>> terms;
+        for (auto i=begin;i<end;) {
+            auto start=i;
+            auto word=u.at(i);
+            if (cs::word(word)) i=path_last(i,end)+1;
+            else if (word=="(" || word=="\"" || word=="'" || word.starts_with('0')) i=u.next(i);
+            else return none;
+            if (i>end) return none;
+            terms.emplace_back(start,i);
+            if (i==end) break;
+            auto op=u.at(i++);
+            if ((op=="!" || op=="=" || op=="<" || op==">") && u.at(i)=="=") ++i;
+            else if ((op=="<" || op==">") && u.at(i)==op) ++i;
+            else if (!operators.contains(op)) return none;
+            if (i>=end) return none;
+        }
+        if (terms.size()<2) return none;
+        gap();
+        forget_members(scope);
+        auto result=emit(terms.front().second,Kind::unknown,State::unknown,"expression");
+        for (auto [first,last]:terms) {
+            auto input=expression(scope,first,last,depth+1);
+            method.links.push_back({input,result,"operand"});
+        }
+        return result;
     }
 
     // Recognize simple local declarations without consuming member writes.
@@ -514,6 +583,21 @@ class Flow {
         if (u.at(begin)=="await" && width(u.at(begin))==5) {
             expression(scope,begin,end,depth);
             return;
+        }
+        // Read-modify-write consumes the previous local and the RHS. The
+        // operator can be overloaded, so the new value remains uncertain.
+        if (begin+3<end && u.at(begin+2)=="=" && (u.at(begin+1)=="+" || u.at(begin+1)=="-")) {
+            auto previous=scope.find(u.at(begin));
+            if (previous.declaration!=none) {
+                gap();
+                forget_members(scope);
+                auto rhs=expression(scope,begin+3,end,depth+1);
+                auto id=emit(begin,Kind::assignment,State::unknown);
+                if (previous.value!=none) method.links.push_back({previous.value,id,"operand"});
+                method.links.push_back({rhs,id,"operand"});
+                scope.changes[u.at(begin)]={previous.declaration,id,State::unknown};
+                return;
+            }
         }
         auto eq=u.stop(begin,end,{"="});
         if (eq<=begin || !cs::word(u.at(eq-1)) || u.at(eq+1)=="=") {
@@ -720,10 +804,31 @@ class Flow {
         method.returns.push_back(result);
     }
 
+    // Capture a possible iteration, not a fixed point. Outer values read in
+    // the body may be from prior iterations. Join writes with the empty path
+    // and keep the iterator private, even when it hides another declaration.
+    void foreach_statement(Scope& scope,Index& i,Index end,unsigned depth) {
+        auto keyword=i++;
+        if (u.at(i)!="(" || u.next(i)>end) throw Unsupported{};
+        auto close=u.tokens[i].mate;
+        auto in=u.stop(i+1,close,{"in"});
+        if (in+1>=close || !cs::word(u.at(in-1)) || !local(i+1,in-1)) throw Unsupported{};
+        auto collection=expression(scope,in+1,close,depth+1);
+        gap();
+        forget_members(scope);
+        Scope body{&scope},empty{&scope};
+        body.conditional=true;
+        body.deferred=method.values.size();
+        auto item=pipeline_step(in-1,collection,"element",Kind::assignment);
+        body.changes[u.at(in-1)]={item,item,State::unknown};
+        i=close+1;
+        if (!statement(body,i,end,depth+1)) join(scope,body,empty,keyword);
+    }
+
     // Advance exactly one statement. Stop at unsupported control transfers
     // rather than extending a lexical guard across a loop or jump.
     bool statement(Scope& scope,Index& i,Index end,unsigned depth) {
-        static const cs::Names unsupported{"goto","for","foreach","while","do","switch",
+        static const cs::Names unsupported{"goto","for","break","continue","while","do","switch",
             "try","catch","finally","using","lock","fixed","yield","unsafe","ref"};
         // A using declaration has ordinary lexical scope. A using statement
         // with a separate body still needs control-flow modelling.
@@ -735,6 +840,10 @@ class Flow {
             return false;
         }
         if (u.at(i)=="if") return branch(scope,i,end,depth);
+        if (u.at(i)=="foreach") {
+            foreach_statement(scope,i,end,depth);
+            return false;
+        }
         if (u.at(i)=="{") {
             auto close=u.tokens[i].mate;
             Scope block{&scope};
@@ -768,8 +877,8 @@ class Flow {
 
 public:
     Flow(const cs::Unit& unit,const cs::Method& entry,const Node& node,const Helpers& names,
-         const std::vector<Index>& plain,const std::vector<Pos>& resolved)
-        :u(unit),declaration(entry),helpers(names),plainStrings(plain),resolvedHelpers(resolved) {
+         const cs::Interpolations& fields,const std::vector<Pos>& resolved)
+        :u(unit),declaration(entry),helpers(names),holes(fields),resolvedHelpers(resolved) {
         method.pos={node.line,node.column};
         if (!entry.is_static && entry.parent==cs::none) method.owner=entry.owner;
     }
@@ -801,22 +910,15 @@ public:
 FileFacts extract_cs(const File& file,const std::vector<std::string>& defines,
                      const std::vector<Pos>& resolvedHelpers) {
     Graph graph;
-    cs::Unit unit{file,cs::Lexer(file.text,defines).run(true),{},{},{},{},{}};
-    // Normalize before declaration parsing, keeping only positions for
-    // strings whose interpolation cannot assign or call another function.
-    std::vector<Index> simple;
-    for (Index i=0;i<unit.tokens.size();++i) {
-        auto text=unit.tokens[i].text;
-        if (text.starts_with('"') && text.data()!=file.text.data() &&
-            text.data()[-1]=='$' && simple_holes(text)) simple.push_back(i);
-    }
+    cs::Interpolations holes;
+    cs::Unit unit{file,cs::Lexer(file.text,defines).run(true,&holes),{},{},{},{},{}};
     cs::Lexer::normalize(unit.tokens);
     cs::Declarations(unit,graph).scope(0,unit.tokens.size());
     FileFacts result;
     result.methods.reserve(unit.methods.size());
     Helpers helpers(unit);
     for (const auto& entry:unit.methods)
-        result.methods.push_back(Flow(unit,entry,graph.nodes.at(entry.id),helpers,simple,resolvedHelpers).run());
+        result.methods.push_back(Flow(unit,entry,graph.nodes.at(entry.id),helpers,holes,resolvedHelpers).run());
     return result;
 }
 }

@@ -277,6 +277,7 @@ void Directory::take(Bytes& body,size_t blocks) {
 
 void Directory::take(Range& body,size_t blocks) {
     blocks_=blocks;
+    overflow_={};
     size_t index=(blocks+1)*sizeof(uint64_t);
     if (body.size()<index) throw std::runtime_error("short section directory");
     section_=body;
@@ -289,9 +290,33 @@ Bytes Directory::block(size_t index) const {
     return range(index).mapped();
 }
 
+// Check every referenced slot as well as the sparse index. A forged entry
+// must not silently hide an ordinary page, even after a checksum rewrite.
+void Directory::take_overflow(Range& body,size_t count,size_t limit) {
+    overflow_.take(body,protected_pages(count),limit);
+    std::string scratch;
+    for (size_t i=0;i<overflow_.size();++i) {
+        auto record=overflow_.entry(i);
+        auto bytes=slots(record.page).load(scratch,limit);
+        auto first=record.page-record.page%edge_group;
+        if (bytes.size()==record.size || edge_reserve(slots(first,edge_group).size()))
+            throw std::runtime_error("invalid edge redirect group");
+        if (bytes.empty() || bytes.size()%32 || uint8_t(bytes.front())!=EdgeOverflow::marker ||
+            bytes.find_first_not_of(char(0),1)!=Bytes::npos)
+            throw std::runtime_error("invalid edge redirect slot");
+    }
+}
+
+// A direct page needs no sparse lookup, including on the common legacy path.
 Range Directory::range(size_t index) const {
-    if (index>=blocks_) throw std::out_of_range("block index");
-    size_t a=offset(index),b=offset(index+1);
+    auto slot=slots(index);
+    if (!overflow_.size() || slot.empty() || slot.field<uint8_t>()!=EdgeOverflow::marker) return slot;
+    return overflow_.page(index);
+}
+
+Range Directory::slots(size_t index,size_t count) const {
+    if (!count || index>=blocks_ || count>blocks_-index) throw std::out_of_range("block index");
+    size_t a=offset(index),b=offset(index+count);
     if (a<(blocks_+1)*sizeof(uint64_t) || b<a || b>section_.size())
         throw std::runtime_error("invalid block range");
     return section_.slice(a,b-a);
@@ -306,7 +331,7 @@ void Directory::splice(const Replacements& edits,const std::function<void(Bytes)
     bool resized=false;
     for (const auto& edit:edits) {
         if (edit.index<next) throw std::logic_error("unsorted block edits");
-        if (range(edit.index).size()!=edit.bytes.size()) resized=true;
+        if (slots(edit.index).size()!=edit.bytes.size()) resized=true;
         next=edit.index+1;
     }
     if (!resized) section_.slice(0,start).visit(emit);
@@ -368,6 +393,67 @@ void block(std::string& out,Bytes raw,size_t width,bool padded) {
         out[start]|=char(padding<<2);
         out.append(padding,'\0');
     }
+}
+
+namespace {
+// Replace a prefix of LZ tokens by single-byte literals until the stream
+// fits the target with at most 31 ordinary padding bytes. A shortened copy
+// keeps its distance because the decoded prefix is identical byte for byte.
+std::string literal_prefix(Bytes input,Bytes tokens,size_t target) {
+    std::string result;
+    while (!tokens.empty() && result.size()+tokens.size()+31<target) {
+        auto tag=read<uint8_t>(tokens);
+        bool copy=tag>=128;
+        size_t minimum=copy?4:1;
+        size_t length=(tag&127)+minimum;
+        auto data=take_bytes(tokens,copy?2:length);
+        // Even expanding a whole 16-byte copy costs only 29 extra bytes.
+        // Leave a legal trailing token if the entire token would overshoot.
+        while (length && result.size()+1+data.size()+tokens.size()+31<target) {
+            size_t n=length>16 ? 12 : length;
+            for (char c:take_bytes(input,n)) {
+                result.push_back(0);
+                result.push_back(c);
+            }
+            if (!copy) data.remove_prefix(n);
+            length-=n;
+        }
+        if (length) {
+            result.push_back(char((copy?128:0)+length-minimum));
+            result.append(data);
+        }
+    }
+    result.append(tokens);
+    return result;
+}
+}
+
+// Input is a full padded page just emitted by block(), never mapped data.
+// The CTG reader permits only 0..31 zeroes on a 32-byte page boundary.
+// Use legal LZ literals for any extra space at the end of a group, leaving
+// raw or incompressible pages in their ordinary representation.
+void align_edge(std::string& encoded,size_t prefix,size_t width) {
+    size_t extra=edge_reserve(prefix+encoded.size());
+    auto tag=uint8_t(encoded.front());
+    if (!extra || (tag&3)==0) return;
+    auto target=encoded.size()+extra-1; // exclude the mode byte
+    Bytes payload(encoded);
+    payload.remove_prefix(1);
+    payload.remove_suffix(tag>>2);
+    std::string compact,tokens;
+    if ((tag&3)==1) {
+        literals(tokens,payload);
+        if (tokens.size()>target) return;
+        compact.assign(payload);
+    } else {
+        expand(payload,rows*(width/sizeof(Word))*5,compact);
+        tokens.assign(payload);
+    }
+    auto result=literal_prefix(compact,tokens,target);
+    if (result.size()>target || target-result.size()>31) return;
+    encoded.assign(1,char(2|((target-result.size())<<2)));
+    encoded.append(result);
+    encoded.resize(target+1,'\0');
 }
 
 // Compare raw, column deltas and compressed deltas independently for each block.
